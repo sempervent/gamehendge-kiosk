@@ -112,6 +112,7 @@ export function Console(){
  const evidence=(at:number,goal:number)=>!Number.isFinite(at)?null:now<at?<b className="warn">Clock skew</b>:now-at>goal?<b className="warn">Overdue · {age(now-at)}</b>:age(now-at)
  const ops=d?.operations
  const openIncident=(id:string)=>{inspect(id);toggle(false);select(1)}
+ const openQueue=()=>{inspect('');toggle(false);select(1)}
  const related=(categories:string[])=>(ops?.queue||[]).filter(row=>categories.includes(row.category||'')).slice(0,2)
  const context=(categories:string[])=>{
   const rows=related(categories)
@@ -120,7 +121,7 @@ export function Console(){
  }
  const body=()=>{
  switch(page){
- case 0:return <Operations data={ops} now={now} open={openIncident}/>
+ case 0:return <Operations data={ops} now={now} open={openIncident} openQueue={openQueue}/>
  case 1:return incident?<IncidentDetail row={(ops?.incidents||ops?.queue||[]).find(row=>row.id===incident)} now={now} back={()=>inspect('')}/>:<Actions data={ops} now={now} filter={filter} setFilter={setFilter} open={openIncident}/>
  case 2:return <div className="overview">
  <Panel title="Scrape targets" style="hero" open={()=>go(6)}>

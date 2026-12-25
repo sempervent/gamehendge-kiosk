@@ -1,6 +1,6 @@
 # Operational intelligence
 
-Release 0.6.0 adds a deterministic, local-first intelligence engine. The console still reads Prometheus. It now interprets those measurements as findings, incidents, evidence and recommended operator actions.
+Release 0.6.1 hardens the deterministic, local-first intelligence engine introduced in 0.6.0. The console still reads Prometheus. It now interprets those measurements as explicit rule evaluations, persistent incidents, evidence and recommended operator actions.
 
 The engine does not execute remediation. It does not call an external model. Missing telemetry stays unknown.
 
@@ -38,7 +38,9 @@ Each rule has a stable identifier, required measurements, severity, confidence, 
 
 States: Normal, Pending, Active, Recovering, Resolved, Unknown, Not applicable, Suppressed.
 
-Unknown telemetry does not resolve an active incident. If a current evaluation omits a previously active incident, the incident becomes Unknown.
+Every applicable rule/resource evaluation returns Normal, Violating, Indeterminate, Stale, Not applicable or Evaluation error. Absence of a finding is neither recovery nor telemetry loss. Fresh normal evidence moves an incident to Recovering and then Resolved after recovery persistence. Missing or stale evidence preserves the unresolved incident as Unknown. A single normal sample does not resolve a sustained condition unless the rule explicitly allows immediate recovery. Recovering and Resolved incidents drop any earlier Unknown reason.
+
+Queue totals count unique unresolved incidents. Primary categories are Act now, Investigate, Schedule maintenance and Improve monitoring. Active, Recovering and Unknown are state counts. A recovering incident is not counted as a second queue item.
 
 Severity:
 
@@ -75,7 +77,7 @@ QNAP vendor history may still be in 1024-byte units. Trend direction remains usa
 - CRC errors are treated as transport evidence.
 - A reachable exporter with a stale collector timestamp is a monitoring finding, not a hardware failure.
 - Successful QNAP SNMP collection without RAID or disk tables is a coverage gap. RAID health stays unknown.
-- A down NAS target is an availability incident. Last-known volume values are not treated as current capacity.
+- A down NAS target is a monitoring-path incident. Last-known volume values are not treated as current capacity, and a failed scrape does not by itself prove the appliance is unavailable.
 
 ## Runbooks
 

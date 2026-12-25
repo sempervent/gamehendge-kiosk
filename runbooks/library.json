@@ -69,7 +69,8 @@
       "escalation": "Additional member errors appear.",
       "references": [
         "ZFS inventory"
-      ]
+      ],
+      "effort": "10-30 minutes"
     },
     {
       "id": "RB.ZFS.ERRORS",
@@ -101,7 +102,8 @@
       "sideEffects": "Diagnostic steps make no change.",
       "backups": "Confirm backup readiness before any later maintenance.",
       "maintenance": "Required only if a later change is approved.",
-      "rollback": "No change is made by the diagnostic steps."
+      "rollback": "No change is made by the diagnostic steps.",
+      "effort": "10-30 minutes"
     },
     {
       "id": "RB.SMART.HEALTH",
@@ -111,8 +113,7 @@
       ],
       "rules": [
         "GH.SMART.HEALTH",
-        "GH.SMART.MEDIA",
-        "GH.SMART.AGE"
+        "GH.SMART.MEDIA"
       ],
       "description": "SMART overall health or media counters require inspection.",
       "privileges": "storage operator",
@@ -134,7 +135,8 @@
       "sideEffects": "Diagnostic steps make no change.",
       "backups": "Confirm backup readiness before any later maintenance.",
       "maintenance": "Required only if a later change is approved.",
-      "rollback": "No change is made by the diagnostic steps."
+      "rollback": "No change is made by the diagnostic steps.",
+      "effort": "10-30 minutes"
     },
     {
       "id": "RB.SMART.CRC",
@@ -165,25 +167,24 @@
       "sideEffects": "Diagnostic steps make no change.",
       "backups": "Confirm backup readiness before any later maintenance.",
       "maintenance": "Required only if a later change is approved.",
-      "rollback": "No change is made by the diagnostic steps."
+      "rollback": "No change is made by the diagnostic steps.",
+      "effort": "10-30 minutes"
     },
     {
       "id": "RB.DISK.TEMP",
       "title": "Disk temperature elevated",
       "resourceTypes": [
-        "disk",
-        "host"
+        "disk"
       ],
       "rules": [
-        "GH.SMART.TEMP",
-        "GH.HOST.TEMP"
+        "GH.SMART.TEMP"
       ],
       "description": "Temperature is above the configured warning threshold.",
       "privileges": "read-only operator",
       "risk": "read-only",
       "diagnostics": [
-        "Compare current temperature with recent collections.",
-        "Check chassis airflow."
+        "Compare the disk temperature with recent SMART collections.",
+        "Check chassis airflow around the disk enclosure."
       ],
       "remediation": "Restore cooling. Do not power off storage without a maintenance plan.",
       "verification": "Temperature returns below the warning threshold.",
@@ -198,7 +199,8 @@
       "sideEffects": "Diagnostic steps make no change.",
       "backups": "Confirm backup readiness before any later maintenance.",
       "maintenance": "Required only if a later change is approved.",
-      "rollback": "No change is made by the diagnostic steps."
+      "rollback": "No change is made by the diagnostic steps.",
+      "effort": "10-30 minutes"
     },
     {
       "id": "RB.STORAGE.COLLECTOR",
@@ -207,8 +209,7 @@
         "collector"
       ],
       "rules": [
-        "GH.MON.COLLECTOR",
-        "GH.MON.WRITER"
+        "GH.MON.COLLECTOR"
       ],
       "description": "The exporter is reachable but collector completion has stopped.",
       "privileges": "monitor operator",
@@ -231,7 +232,8 @@
       "sideEffects": "Diagnostic steps make no change.",
       "backups": "Confirm backup readiness before any later maintenance.",
       "maintenance": "Required only if a later change is approved.",
-      "rollback": "No change is made by the diagnostic steps."
+      "rollback": "No change is made by the diagnostic steps.",
+      "effort": "10-30 minutes"
     },
     {
       "id": "RB.MONITOR.TARGET",
@@ -247,10 +249,15 @@
       "privileges": "monitor operator",
       "risk": "read-only",
       "diagnostics": [
-        "Inspect the Prometheus target.",
-        "Check exporter process state on {host}."
+        "Inspect Prometheus target lastError.",
+        "Check exporter container health and logs.",
+        "Confirm the active module and authentication profile without exposing secrets.",
+        "Test the exporter directly from its host or Docker network.",
+        "Determine whether the timeout occurs at the exporter or the monitored target.",
+        "Compare current configuration with the last working configuration.",
+        "Inspect appliance reachability without assuming storage failure."
       ],
-      "interpretation": "An unreachable exporter does not establish hardware failure.",
+      "interpretation": "A failed monitoring path does not establish that the monitored resource is unavailable.",
       "verification": "Target returns to up.",
       "escalation": "Dependent services also disappear.",
       "references": [
@@ -263,7 +270,8 @@
       "sideEffects": "Diagnostic steps make no change.",
       "backups": "Confirm backup readiness before any later maintenance.",
       "maintenance": "Required only if a later change is approved.",
-      "rollback": "No change is made by the diagnostic steps."
+      "rollback": "No change is made by the diagnostic steps.",
+      "effort": "10-30 minutes"
     },
     {
       "id": "RB.MONITOR.TEXTFILE",
@@ -293,7 +301,8 @@
       "sideEffects": "Diagnostic steps make no change.",
       "backups": "Confirm backup readiness before any later maintenance.",
       "maintenance": "Required only if a later change is approved.",
-      "rollback": "No change is made by the diagnostic steps."
+      "rollback": "No change is made by the diagnostic steps.",
+      "effort": "10-30 minutes"
     },
     {
       "id": "RB.HOST.UNREACHABLE",
@@ -323,7 +332,8 @@
       "sideEffects": "Diagnostic steps make no change.",
       "backups": "Confirm backup readiness before any later maintenance.",
       "maintenance": "Required only if a later change is approved.",
-      "rollback": "No change is made by the diagnostic steps."
+      "rollback": "No change is made by the diagnostic steps.",
+      "effort": "10-30 minutes"
     },
     {
       "id": "RB.COMPUTE.CPU",
@@ -353,7 +363,8 @@
       "sideEffects": "Diagnostic steps make no change.",
       "backups": "Confirm backup readiness before any later maintenance.",
       "maintenance": "Required only if a later change is approved.",
-      "rollback": "No change is made by the diagnostic steps."
+      "rollback": "No change is made by the diagnostic steps.",
+      "effort": "10-30 minutes"
     },
     {
       "id": "RB.COMPUTE.MEMORY",
@@ -383,7 +394,8 @@
       "sideEffects": "Diagnostic steps make no change.",
       "backups": "Confirm backup readiness before any later maintenance.",
       "maintenance": "Required only if a later change is approved.",
-      "rollback": "No change is made by the diagnostic steps."
+      "rollback": "No change is made by the diagnostic steps.",
+      "effort": "10-30 minutes"
     },
     {
       "id": "RB.COMPUTE.OOM",
@@ -413,7 +425,8 @@
       "sideEffects": "Diagnostic steps make no change.",
       "backups": "Confirm backup readiness before any later maintenance.",
       "maintenance": "Required only if a later change is approved.",
-      "rollback": "No change is made by the diagnostic steps."
+      "rollback": "No change is made by the diagnostic steps.",
+      "effort": "10-30 minutes"
     },
     {
       "id": "RB.FS.READONLY",
@@ -443,7 +456,8 @@
       "sideEffects": "Diagnostic steps make no change.",
       "backups": "Confirm backup readiness before any later maintenance.",
       "maintenance": "Required only if a later change is approved.",
-      "rollback": "No change is made by the diagnostic steps."
+      "rollback": "No change is made by the diagnostic steps.",
+      "effort": "10-30 minutes"
     },
     {
       "id": "RB.CONTAINER.PRESSURE",
@@ -473,7 +487,8 @@
       "sideEffects": "Diagnostic steps make no change.",
       "backups": "Confirm backup readiness before any later maintenance.",
       "maintenance": "Required only if a later change is approved.",
-      "rollback": "No change is made by the diagnostic steps."
+      "rollback": "No change is made by the diagnostic steps.",
+      "effort": "10-30 minutes"
     },
     {
       "id": "RB.SERVICE.UNAVAILABLE",
@@ -482,7 +497,7 @@
         "service"
       ],
       "rules": [
-        "GH.IOT.ENTITY"
+        "GH.IOT.SERVICE"
       ],
       "description": "A monitored service reports unavailable entities or health.",
       "privileges": "operator",
@@ -503,7 +518,8 @@
       "sideEffects": "Diagnostic steps make no change.",
       "backups": "Confirm backup readiness before any later maintenance.",
       "maintenance": "Required only if a later change is approved.",
-      "rollback": "No change is made by the diagnostic steps."
+      "rollback": "No change is made by the diagnostic steps.",
+      "effort": "10-30 minutes"
     },
     {
       "id": "RB.NETWORK.ERRORS",
@@ -533,7 +549,8 @@
       "sideEffects": "Diagnostic steps make no change.",
       "backups": "Confirm backup readiness before any later maintenance.",
       "maintenance": "Required only if a later change is approved.",
-      "rollback": "No change is made by the diagnostic steps."
+      "rollback": "No change is made by the diagnostic steps.",
+      "effort": "10-30 minutes"
     },
     {
       "id": "RB.NETWORK.DNS",
@@ -563,7 +580,8 @@
       "sideEffects": "Diagnostic steps make no change.",
       "backups": "Confirm backup readiness before any later maintenance.",
       "maintenance": "Required only if a later change is approved.",
-      "rollback": "No change is made by the diagnostic steps."
+      "rollback": "No change is made by the diagnostic steps.",
+      "effort": "10-30 minutes"
     },
     {
       "id": "RB.SECURITY.SSH",
@@ -574,14 +592,14 @@
       "rules": [
         "GH.SEC.SSH"
       ],
-      "description": "SSH failures increased or the evidence collector is missing.",
+      "description": "SSH authentication failures increased.",
       "privileges": "security operator",
       "risk": "read-only",
       "diagnostics": [
         "Review authentication logs on {host} without copying secrets to the kiosk."
       ],
       "interpretation": "Failed logins do not prove compromise.",
-      "verification": "Failure rate falls and the collector is fresh.",
+      "verification": "Failure count falls below 5 with a fresh collector.",
       "escalation": "Unexpected successful logins appear.",
       "references": [
         "Security view"
@@ -593,7 +611,8 @@
       "sideEffects": "Diagnostic steps make no change.",
       "backups": "Confirm backup readiness before any later maintenance.",
       "maintenance": "Required only if a later change is approved.",
-      "rollback": "No change is made by the diagnostic steps."
+      "rollback": "No change is made by the diagnostic steps.",
+      "effort": "10-30 minutes"
     },
     {
       "id": "RB.BACKUP.OVERDUE",
@@ -602,10 +621,9 @@
         "host"
       ],
       "rules": [
-        "GH.BKP.OVERDUE",
-        "GH.BKP.EVIDENCE"
+        "GH.BKP.OVERDUE"
       ],
-      "description": "Backup completion is overdue or unmeasured.",
+      "description": "A measured backup completion is older than policy.",
       "privileges": "operator",
       "risk": "read-only",
       "diagnostics": [
@@ -624,7 +642,8 @@
       "sideEffects": "Diagnostic steps make no change.",
       "backups": "Confirm backup readiness before any later maintenance.",
       "maintenance": "Required only if a later change is approved.",
-      "rollback": "No change is made by the diagnostic steps."
+      "rollback": "No change is made by the diagnostic steps.",
+      "effort": "10-30 minutes"
     },
     {
       "id": "RB.BACKUP.RESTORE",
@@ -654,7 +673,8 @@
       "sideEffects": "Diagnostic steps make no change.",
       "backups": "Confirm backup readiness before any later maintenance.",
       "maintenance": "Required only if a later change is approved.",
-      "rollback": "No change is made by the diagnostic steps."
+      "rollback": "No change is made by the diagnostic steps.",
+      "effort": "10-30 minutes"
     },
     {
       "id": "RB.MONITOR.COVERAGE",
@@ -664,8 +684,7 @@
         "service"
       ],
       "rules": [
-        "GH.AI.COVERAGE",
-        "GH.QNAP.COVERAGE"
+        "GH.AI.COVERAGE"
       ],
       "description": "Expected telemetry is absent.",
       "privileges": "monitor operator",
@@ -686,7 +705,8 @@
       "sideEffects": "Diagnostic steps make no change.",
       "backups": "Confirm backup readiness before any later maintenance.",
       "maintenance": "Required only if a later change is approved.",
-      "rollback": "No change is made by the diagnostic steps."
+      "rollback": "No change is made by the diagnostic steps.",
+      "effort": "10-30 minutes"
     },
     {
       "id": "RB.HOST.CLOCK",
@@ -716,7 +736,8 @@
       "sideEffects": "Diagnostic steps make no change.",
       "backups": "Confirm backup readiness before any later maintenance.",
       "maintenance": "Required only if a later change is approved.",
-      "rollback": "No change is made by the diagnostic steps."
+      "rollback": "No change is made by the diagnostic steps.",
+      "effort": "10-30 minutes"
     },
     {
       "id": "RB.QNAP.COVERAGE",
@@ -747,7 +768,244 @@
       "sideEffects": "Diagnostic steps make no change.",
       "backups": "Confirm backup readiness before any later maintenance.",
       "maintenance": "Required only if a later change is approved.",
-      "rollback": "No change is made by the diagnostic steps."
+      "rollback": "No change is made by the diagnostic steps.",
+      "effort": "10-30 minutes"
+    },
+    {
+      "id": "RB.COMPUTE.THERMAL",
+      "title": "Host CPU thermal condition",
+      "resourceTypes": [
+        "host"
+      ],
+      "rules": [
+        "GH.HOST.TEMP",
+        "GH.HOST.TEMP.HIST"
+      ],
+      "description": "Classified CPU temperature is above operator policy, or historical excursions remain significant.",
+      "privileges": "read-only operator",
+      "risk": "read-only",
+      "diagnostics": [
+        "Identify the CPU package and core sensors from hwmon labels on {host}.",
+        "Compare current CPU utilization, load, I/O wait and throttle counters.",
+        "Inspect cooling and airflow. Verify fans only where RPM is reported.",
+        "Do not change fan controls, CPU frequency or stop services from this finding."
+      ],
+      "interpretation": "The maximum hwmon value is not CPU temperature. Thresholds are operator policy unless hardware limits are known. Historical excursions with a current normal temperature are maintenance evidence.",
+      "remediation": "Reduce sustained load or restore cooling during an approved maintenance window. Do not automatically stop services.",
+      "verification": "Classified CPU temperature remains below the recovery threshold with fresh measurements.",
+      "escalation": "Temperature continues to rise or throttling increases while services degrade.",
+      "preconditions": [
+        "Fresh measurements for the affected resource"
+      ],
+      "sideEffects": "Diagnostic steps make no change.",
+      "backups": "Confirm backup readiness before any later maintenance.",
+      "maintenance": "Required only if a later change is approved.",
+      "rollback": "No change is made by the diagnostic steps.",
+      "references": [
+        "Operations incident detail"
+      ],
+      "effort": "10-30 minutes"
+    },
+    {
+      "id": "RB.HA.BACKUP",
+      "title": "Home Assistant backup evidence",
+      "resourceTypes": [
+        "service"
+      ],
+      "rules": [
+        "GH.IOT.BACKUP",
+        "GH.IOT.ENTITY",
+        "GH.IOT.OPTIONAL"
+      ],
+      "description": "Backup-related Home Assistant entities are unavailable while the service scrape remains healthy.",
+      "privileges": "operator",
+      "risk": "read-only",
+      "diagnostics": [
+        "Confirm the Home Assistant scrape is up.",
+        "Inspect the backup manager entity and backup integration status.",
+        "Record last update times for each unavailable backup sensor.",
+        "Do not treat unavailable backup sensors as a confirmed backup failure."
+      ],
+      "interpretation": "Unavailable backup sensors mean backup evidence is missing. They do not prove that a backup failed, and they do not mean Home Assistant is down.",
+      "remediation": "Restore the backup integration or record that automatic backups are not configured. Do not require unrelated entities to recover first.",
+      "verification": "Backup evidence sensors become available, or the operator records the current backup configuration.",
+      "escalation": "Home Assistant itself becomes unavailable or a backup job reports failure.",
+      "preconditions": [
+        "Fresh measurements for the affected resource"
+      ],
+      "sideEffects": "Diagnostic steps make no change.",
+      "backups": "Confirm backup readiness before any later maintenance.",
+      "maintenance": "Required only if a later change is approved.",
+      "rollback": "No change is made by the diagnostic steps.",
+      "references": [
+        "Operations incident detail"
+      ],
+      "effort": "10-30 minutes"
+    },
+    {
+      "id": "RB.SECURITY.SSH.COVERAGE",
+      "title": "SSH telemetry coverage missing",
+      "resourceTypes": [
+        "coverage"
+      ],
+      "rules": [
+        "GH.SEC.SSH.COVERAGE"
+      ],
+      "description": "SSH authentication telemetry is missing on one or more expected hosts.",
+      "privileges": "monitor operator",
+      "risk": "read-only",
+      "diagnostics": [
+        "List expected, covered and uncovered hosts from the incident evidence.",
+        "On each uncovered host, check whether the SSH evidence collector metrics exist."
+      ],
+      "interpretation": "Missing SSH telemetry is a coverage gap. It is not an authentication burst.",
+      "remediation": "Install or repair the SSH evidence collector. Do not treat missing metrics as failed logins.",
+      "verification": "Valid SSH collector measurements become available on every expected host.",
+      "escalation": "A host with missing SSH evidence also shows unexpected access symptoms.",
+      "preconditions": [
+        "Fresh measurements for the affected resource"
+      ],
+      "sideEffects": "Diagnostic steps make no change.",
+      "backups": "Confirm backup readiness before any later maintenance.",
+      "maintenance": "Required only if a later change is approved.",
+      "rollback": "No change is made by the diagnostic steps.",
+      "references": [
+        "Operations incident detail"
+      ],
+      "effort": "10-30 minutes"
+    },
+    {
+      "id": "RB.BACKUP.EVIDENCE",
+      "title": "Backup evidence missing",
+      "resourceTypes": [
+        "coverage"
+      ],
+      "rules": [
+        "GH.BKP.EVIDENCE",
+        "GH.BKP.RESTORE.MISSING"
+      ],
+      "description": "Backup or restore timestamps are absent.",
+      "privileges": "operator",
+      "risk": "read-only",
+      "diagnostics": [
+        "List uncovered hosts from the incident evidence.",
+        "Check whether backup and restore collector metrics exist on each host."
+      ],
+      "interpretation": "Missing evidence is not a successful backup and is not an overdue backup.",
+      "remediation": "Install or repair the evidence collector. An overdue backup is a separate finding.",
+      "verification": "Valid backup or restore timestamps become available.",
+      "escalation": "Storage health is also degraded.",
+      "preconditions": [
+        "Fresh measurements for the affected resource"
+      ],
+      "sideEffects": "Diagnostic steps make no change.",
+      "backups": "Confirm backup readiness before any later maintenance.",
+      "maintenance": "Required only if a later change is approved.",
+      "rollback": "No change is made by the diagnostic steps.",
+      "references": [
+        "Operations incident detail"
+      ],
+      "effort": "10-30 minutes"
+    },
+    {
+      "id": "RB.SMART.AGE",
+      "title": "Aging disk replacement planning",
+      "resourceTypes": [
+        "pool",
+        "host"
+      ],
+      "rules": [
+        "GH.SMART.AGE"
+      ],
+      "description": "One or more disks exceed the operator power-on hours policy.",
+      "privileges": "storage operator",
+      "risk": "read-only",
+      "diagnostics": [
+        "Review individual power-on hours, SMART health and pool redundancy.",
+        "Confirm backup and restore readiness before planning replacement."
+      ],
+      "interpretation": "Age alone does not mean a disk has failed or will fail imminently.",
+      "remediation": "Plan staged replacement using age, redundancy and risk. Do not replace disks from the kiosk.",
+      "verification": "Replacement planning is recorded. Disk health remains independently evaluated.",
+      "escalation": "SMART health fails or media counters appear.",
+      "preconditions": [
+        "Fresh measurements for the affected resource"
+      ],
+      "sideEffects": "Diagnostic steps make no change.",
+      "backups": "Confirm backup readiness before any later maintenance.",
+      "maintenance": "Required only if a later change is approved.",
+      "rollback": "No change is made by the diagnostic steps.",
+      "references": [
+        "Operations incident detail"
+      ],
+      "effort": "10-30 minutes"
+    },
+    {
+      "id": "RB.DISK.MAINT",
+      "title": "Related disk checksum and CRC evidence",
+      "resourceTypes": [
+        "disk"
+      ],
+      "rules": [
+        "GH.DISK.MAINT"
+      ],
+      "description": "The same disk identity has historical ZFS checksum and SATA CRC counters.",
+      "privileges": "storage operator",
+      "risk": "read-only",
+      "diagnostics": [
+        "smartctl -A /dev/disk/by-id/{disk}",
+        "zpool status -v {pool}",
+        "Compare current counters with historical samples."
+      ],
+      "interpretation": "Related counters do not prove that SATA transport errors caused ZFS checksum errors.",
+      "remediation": "Verify backups, inspect trends, identify the physical disk and plan a maintenance window. Inspect the SATA path when transport evidence supports it.",
+      "verification": "Operator records the inspection and confirms both counters remain stable.",
+      "escalation": "Either counter begins increasing or the pool leaves ONLINE.",
+      "preconditions": [
+        "Fresh measurements for the affected resource"
+      ],
+      "sideEffects": "Diagnostic steps make no change.",
+      "backups": "Confirm backup readiness before any later maintenance.",
+      "maintenance": "Required only if a later change is approved.",
+      "rollback": "No change is made by the diagnostic steps.",
+      "references": [
+        "Operations incident detail"
+      ],
+      "effort": "10-30 minutes"
+    },
+    {
+      "id": "RB.STORAGE.WRITER",
+      "title": "Legacy storage writer retirement review",
+      "resourceTypes": [
+        "collector"
+      ],
+      "rules": [
+        "GH.MON.WRITER"
+      ],
+      "description": "The legacy combined writer is stale while replacement collectors remain fresh.",
+      "privileges": "monitor operator",
+      "risk": "read-only",
+      "diagnostics": [
+        "Identify the legacy service, timer and output files.",
+        "Identify overlapping metric families.",
+        "Verify replacement ZFS and SMART collector coverage and freshness.",
+        "Document rollback before any retirement."
+      ],
+      "interpretation": "If replacement collectors supply the required measurements, this is configuration cleanup, not a loss of storage observability.",
+      "remediation": "Retire the legacy writer only after coverage is established and an operator approves. Do not delete textfiles automatically.",
+      "verification": "Replacement collectors remain fresh, or the operator records retirement.",
+      "escalation": "Replacement collector timestamps stop advancing.",
+      "preconditions": [
+        "Fresh measurements for the affected resource"
+      ],
+      "sideEffects": "Diagnostic steps make no change.",
+      "backups": "Confirm backup readiness before any later maintenance.",
+      "maintenance": "Required only if a later change is approved.",
+      "rollback": "No change is made by the diagnostic steps.",
+      "references": [
+        "Operations incident detail"
+      ],
+      "effort": "10-30 minutes"
     }
   ]
 }

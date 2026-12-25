@@ -1,8 +1,18 @@
-"""Deterministic operational rules. Missing measurements stay unknown."""
+"""Deterministic operational rules. Every applicable resource returns an explicit evaluation."""
 
 import math
 
+from ops_eval import (
+    attach_forecast,
+    classify_filesystem,
+    classify_sensor,
+    counter_trend,
+    evaluation,
+    valid_temperature,
+)
+
 FAILED_ZFS = {"FAULTED", "UNAVAIL", "OFFLINE", "REMOVED", "DEGRADED", "SUSPENDED"}
+BACKUP_ENTITY_MARKERS = ("backup_", ".backup", "backup ")
 
 
 def _num(value):
@@ -13,57 +23,54 @@ def _num(value):
     return number if math.isfinite(number) else None
 
 
-def _finding(**kwargs):
-    kwargs.setdefault("confidence", "High")
-    kwargs.setdefault("category", "availability")
-    kwargs.setdefault("probableCauses", [])
-    kwargs.setdefault("alternatives", [])
-    kwargs.setdefault("actions", [])
-    kwargs.setdefault("diagnostics", [])
-    kwargs.setdefault("recovery", "")
-    kwargs.setdefault("runbook", "")
-    kwargs.setdefault("affected", [])
-    kwargs.setdefault("evidence", [])
-    kwargs.setdefault("queue", "Investigate today")
-    return kwargs
-
-
 def _capacity_severity(percent, free, thresholds, policy):
     if percent >= thresholds["critical"] or (
-        free is not None and free <= policy["capacity"]["criticalFreeBytes"] and percent >= thresholds["urgent"]
+        free is not None
+        and free <= policy["capacity"]["criticalFreeBytes"]
+        and percent >= thresholds["urgent"]
     ):
         return "P1", "Act now"
     if percent >= thresholds["urgent"] or (
-        free is not None and free <= policy["capacity"]["urgentFreeBytes"] and percent >= thresholds["warning"]
+        free is not None
+        and free <= policy["capacity"]["urgentFreeBytes"]
+        and percent >= thresholds["warning"]
     ):
         return "P2", "Act now"
     if percent >= thresholds["warning"]:
-        return "P3", "Investigate today"
+        return "P3", "Investigate"
     if percent >= thresholds["advisory"]:
         return "P4", "Schedule maintenance"
     return None, None
 
 
-def _capacity_finding(rule, resource, name, host, kind, size, free, policy, extra=None):
+def _capacity_eval(rule, resource, name, host, kind, size, free, policy, extra=None, now=None, measured=None):
+    recover_below = max(
+        policy["capacity"][kind]["advisory"] - policy["capacity"]["recoverHysteresis"], 0
+    )
     if size is None or free is None or size <= 0 or free < 0 or free > size:
-        return _finding(
+        return evaluation(
             ruleId=rule,
             resourceId=resource,
             title=f"{name} capacity unknown",
             category="capacity",
-            severity="Informational",
+            severity="P4",
             confidence="Unknown",
-            state="Unknown",
+            outcome="Indeterminate",
             host=host,
             evidence=["Capacity measurements are missing or inconsistent."],
+            actions=["Restore fresh size and free measurements before judging capacity."],
             recovery="Fresh size and free measurements return.",
-            queue="Improve monitoring coverage",
+            queue="Improve monitoring",
+            runbook="RB.STORAGE.CAPACITY",
+            evaluatedAt=now,
+            measuredAt=measured,
+            freshness="missing",
+            persistRequired=False,
         )
     used = size - free
     percent = 100 * used / size
     thresholds = policy["capacity"][kind]
     severity, queue = _capacity_severity(percent, free, thresholds, policy)
-    hysteresis = policy["capacity"]["recoverHysteresis"]
     evidence = [
         f"Used {percent:.1f}% of {size:.0f} bytes",
         f"Available {free:.0f} bytes",
@@ -71,30 +78,37 @@ def _capacity_finding(rule, resource, name, host, kind, size, free, policy, extr
     ]
     if extra:
         evidence.extend(extra)
-    recover_below = max(thresholds["advisory"] - hysteresis, 0)
+    measurements = {"percent": percent, "free": free, "size": size}
     if severity is None:
-        return _finding(
+        return evaluation(
             ruleId=rule,
             resourceId=resource,
             title=f"{name} capacity normal",
             category="capacity",
             severity="Informational",
             confidence="Confirmed",
-            state="Normal",
+            outcome="Normal",
             host=host,
             evidence=evidence,
             recovery=f"Utilization remains below {recover_below:.0f}%.",
-            percent=percent,
             recoverBelow=recover_below,
+            percent=percent,
+            measurements=measurements,
+            thresholds=thresholds,
+            evaluatedAt=now,
+            measuredAt=measured,
+            freshness="fresh",
+            recoveryEligible=percent < recover_below,
+            immediateRecovery=False,
         )
-    return _finding(
+    return evaluation(
         ruleId=rule,
         resourceId=resource,
         title=f"{name} capacity pressure",
         category="capacity",
         severity=severity,
         confidence="Confirmed",
-        state="Active",
+        outcome="Violating",
         host=host,
         evidence=evidence,
         probableCauses=["Sustained data growth", "Retention or snapshot accumulation"],
@@ -115,28 +129,35 @@ def _capacity_finding(rule, resource, name, host, kind, size, free, policy, extr
         recoverBelow=recover_below,
         free=free,
         size=size,
+        measurements=measurements,
+        thresholds=thresholds,
+        evaluatedAt=now,
+        measuredAt=measured,
+        freshness="fresh",
+        why="Capacity pressure can stop writes even when the device still reports online.",
     )
 
 
 def _hold_capacity(finding, held):
     if (
-        finding.get("state") == "Normal"
+        finding.get("outcome") == "Normal"
         and held
         and held.get("state") in ("Pending", "Active", "Recovering", "Unknown")
         and finding.get("percent") is not None
         and finding["percent"] >= finding.get("recoverBelow", 0)
     ):
-        held_finding = {
+        finding = {
             **finding,
             "state": "Recovering",
+            "outcome": "Normal",
+            "recoveryEligible": False,
             "severity": held.get("severity") or "P3",
             "title": finding.get("title", "capacity").replace(" normal", " recovering"),
-            "queue": held.get("queue") or "Investigate today",
+            "queue": held.get("queue") or "Investigate",
         }
-        held_finding["evidence"] = list(finding.get("evidence") or []) + [
+        finding["evidence"] = list(finding.get("evidence") or []) + [
             "Recovery hysteresis is still in effect."
         ]
-        return held_finding
     return finding
 
 
@@ -147,6 +168,37 @@ def _row_fresh(row, now, limit):
     if stamp is None:
         return row.get("kind") in ("Mount", "Filesystem", "Volume")
     return -30 <= now - stamp <= limit
+
+
+def _host_sensors(snapshot, host):
+    rows = []
+    for sensor in snapshot.get("sensors") or []:
+        if sensor.get("host") != host:
+            continue
+        value = _num(sensor.get("value"))
+        if value is None or not valid_temperature(value):
+            continue
+        kind = sensor.get("class") or classify_sensor(
+            sensor.get("chip"), sensor.get("sensor"), sensor.get("label")
+        )
+        rows.append({**sensor, "value": value, "class": kind})
+    return rows
+
+
+def _cpu_temperature(sensors):
+    package = [row for row in sensors if row["class"] == "cpu-package"]
+    cores = [row for row in sensors if row["class"] == "cpu-core"]
+    chosen = package or cores
+    if not chosen:
+        return None, []
+    peak = max(chosen, key=lambda row: row["value"])
+    return peak, chosen
+
+
+def _near(a, b, rel=0.02):
+    if a is None or b is None or a <= 0 or b <= 0:
+        return False
+    return abs(a - b) / max(a, b) <= rel
 
 
 def evaluate(snapshot, policy, forecasts=None, previous=None):
@@ -160,7 +212,12 @@ def evaluate(snapshot, policy, forecasts=None, previous=None):
     stats = snapshot.get("stats") or {}
     forecasts = forecasts or {}
     previous = previous or {}
+    history = snapshot.get("history") or {}
     freshness = policy["freshness"]["collectorSeconds"]
+    thermal_warn = policy["compute"]["temperatureWarning"]
+    thermal_recover = policy["compute"].get(
+        "temperatureRecover", max(thermal_warn - 5, 0)
+    )
 
     def enabled(rule):
         return rule not in disabled
@@ -168,145 +225,290 @@ def evaluate(snapshot, policy, forecasts=None, previous=None):
     def prior(rule, resource):
         return previous.get(f"{rule}:{resource}")
 
+    def add(row):
+        if row.get("ruleId") not in disabled:
+            if not isinstance(row.get("evaluatedAt"), (int, float)):
+                row["evaluatedAt"] = now
+            if row.get("freshness") in (None, "", "unknown"):
+                outcome = row.get("outcome")
+                if outcome == "Stale":
+                    row["freshness"] = "stale"
+                elif outcome in ("Indeterminate", "Evaluation error"):
+                    row["freshness"] = "missing"
+                elif outcome in ("Normal", "Violating", "Not applicable"):
+                    row["freshness"] = "fresh"
+            findings.append(row)
+
     if snapshot.get("errors"):
         if enabled("GH.MON.QUERY"):
-            findings.append(
-                _finding(
+            add(
+                evaluation(
                     ruleId="GH.MON.QUERY",
                     resourceId="collector:console:prometheus",
                     title="Console query failure",
                     category="monitoring",
                     severity="P2",
                     confidence="Confirmed",
-                    state="Active",
+                    outcome="Violating",
                     evidence=[f"Failed query groups: {', '.join(snapshot['errors'])}"],
                     actions=["Inspect Prometheus availability and console logs."],
                     recovery="All console query groups succeed.",
                     runbook="RB.MONITOR.TARGET",
                     queue="Act now",
+                    persistRequired=False,
+                    immediateRecovery=True,
+                    evaluatedAt=now,
+                    freshness="fresh",
+                    why="Without query results the console cannot confirm current health.",
                 )
             )
+    elif enabled("GH.MON.QUERY"):
+        add(
+            evaluation(
+                ruleId="GH.MON.QUERY",
+                resourceId="collector:console:prometheus",
+                title="Console queries succeeded",
+                outcome="Normal",
+                severity="Informational",
+                evidence=["All console query groups succeeded."],
+                recovery="All console query groups succeed.",
+                immediateRecovery=True,
+                persistRequired=False,
+                evaluatedAt=now,
+                freshness="fresh",
+            )
+        )
 
     down_hosts = set()
+    node_hosts = []
     for target in snapshot.get("targets") or []:
         host, job, state = target.get("host"), target.get("job"), target.get("state")
         resource = f"target:{host}:{job}"
+        if job == "node-exporter" and host not in node_hosts:
+            node_hosts.append(host)
         if host in expected_offline:
             if enabled("GH.HOST.EXPECTED"):
-                findings.append(
-                    _finding(
+                add(
+                    evaluation(
                         ruleId="GH.HOST.EXPECTED",
                         resourceId=resource,
                         title=f"{host} is expected offline",
                         category="maintenance",
                         severity="Informational",
-                        confidence="Confirmed",
-                        state="Not applicable",
+                        outcome="Not applicable",
                         host=host,
                         evidence=["Host is listed in expectedOffline policy."],
-                        queue="Monitor",
+                        queue="Informational",
+                        persistRequired=False,
                     )
                 )
             continue
         if not enabled("GH.MON.TARGET"):
             continue
+        duration = _num(target.get("seconds"))
+        samples = _num(target.get("samples"))
+        last_error = str(target.get("error") or target.get("lastError") or "")
+        retries = _num((stats.get("nas") or {}).get("retries")) if job == "qnap" else None
+        path = "unknown"
         if state == "up":
-            findings.append(
-                _finding(
+            path = "healthy"
+        elif last_error:
+            lowered = last_error.lower()
+            if "timeout" in lowered or "deadline" in lowered:
+                path = "snmp-timeout" if job == "qnap" else "scrape-timeout"
+            elif "auth" in lowered or "401" in lowered or "403" in lowered:
+                path = "authentication-failure"
+            elif "connection refused" in lowered:
+                path = "exporter-unavailable"
+            else:
+                path = "exporter-error"
+        elif state == "down" and duration and duration >= max((target.get("interval") or 15) * 0.8, 10):
+            path = "scrape-timeout"
+        elif state == "down" and samples == 0:
+            path = "exporter-unavailable"
+        elif state in ("stale", "missing"):
+            path = "target-configuration-or-stale"
+        evidence = [
+            f"Target state {state}",
+            f"Monitoring path classification: {path}",
+            "A failed scrape does not by itself prove the monitored resource is unavailable.",
+        ]
+        if duration is not None:
+            evidence.append(f"Scrape duration {duration:.1f}s")
+        if samples is not None:
+            evidence.append(f"Samples scraped {samples:.0f}")
+        if last_error:
+            evidence.append("Last scrape error is present; credentials are omitted.")
+        if retries:
+            evidence.append(f"SNMP packets retried {retries:.0f}")
+        if state == "up":
+            add(
+                evaluation(
                     ruleId="GH.MON.TARGET",
                     resourceId=resource,
                     title=f"{host} {job} reachable",
-                    category="availability",
+                    outcome="Normal",
                     severity="Informational",
-                    confidence="Confirmed",
-                    state="Normal",
                     host=host,
-                    evidence=[f"Scrape state up, age {now - (target.get('stamp') or now):.0f}s"],
+                    evidence=evidence,
                     recovery="Target remains up.",
+                    immediateRecovery=True,
+                    persistRequired=False,
+                    measurements={"duration": duration, "samples": samples, "path": path},
+                    evaluatedAt=now,
+                    measuredAt=target.get("stamp"),
+                    freshness="fresh",
                 )
             )
         elif state in ("down", "stale", "missing", "ambiguous"):
             if job == "node-exporter":
                 down_hosts.add(host)
-            findings.append(
-                _finding(
+            diagnostics = [
+                "Inspect Prometheus target lastError for this job.",
+                "Check exporter process or container health and logs.",
+                "Confirm the active module and authentication profile without exposing secrets.",
+                "Test the exporter from its host or Docker network.",
+                "Determine whether the timeout occurs at the exporter or the monitored target.",
+                "Compare current configuration with the last working configuration.",
+                "Inspect appliance reachability without assuming storage failure.",
+            ]
+            add(
+                evaluation(
                     ruleId="GH.MON.TARGET",
                     resourceId=resource,
-                    title=f"{host} {job} {state}",
-                    category="availability",
+                    title=f"{host} {job} monitoring path {state}",
+                    category="monitoring",
                     severity="P2" if job in ("node-exporter", "prometheus", "qnap") else "P3",
                     confidence="Confirmed" if state == "down" else "High",
-                    state="Active",
+                    outcome="Violating",
                     host=host,
-                    evidence=[
-                        f"Target state {state}",
-                        "A failed scrape does not by itself prove hardware failure.",
+                    evidence=evidence,
+                    probableCauses=[
+                        "Exporter unavailable",
+                        "Scrape timeout",
+                        "SNMP timeout" if job == "qnap" else "Network path failure",
                     ],
-                    probableCauses=["Exporter stopped", "Network path failure", "Host powered off"],
-                    alternatives=["Prometheus scrape timeout", "Label mismatch"],
-                    actions=["Check the exporter process and scrape path."],
-                    diagnostics=["systemctl status for the exporter", "Prometheus target page"],
+                    alternatives=["Authentication failure", "Target configuration failure"],
+                    actions=[
+                        "Inspect the failed monitoring path before treating the resource as down."
+                    ],
+                    diagnostics=diagnostics,
                     recovery="Target returns to up with a fresh scrape timestamp.",
                     runbook="RB.MONITOR.TARGET",
-                    queue="Act now" if job in ("node-exporter", "qnap") else "Investigate today",
+                    queue="Act now" if job in ("node-exporter", "qnap") else "Investigate",
+                    persistRequired=False,
+                    immediateRecovery=True,
+                    measurements={"duration": duration, "samples": samples, "path": path},
+                    evaluatedAt=now,
+                    measuredAt=target.get("stamp"),
+                    freshness="fresh" if state == "down" else state,
+                    why="A monitoring-path failure hides current health; it is not proof of hardware failure.",
+                    scope="resource",
                 )
             )
+
+    ssh_expected = []
+    ssh_covered = []
+    ssh_uncovered = []
+    backup_expected = []
+    backup_covered = []
+    backup_uncovered = []
+    restore_uncovered = []
 
     for host, values in stats.items():
         if host in ("nas", "home", "storage") or not isinstance(values, dict):
             continue
         target = targets.get((host, "node-exporter"))
-        if not target or target.get("state") != "up" or host in expected_offline:
+        if host in expected_offline:
             continue
+        if not target or target.get("state") != "up" or host in down_hosts:
+            if enabled("GH.HOST.TEMP") and prior("GH.HOST.TEMP", f"host:{host}"):
+                add(
+                    evaluation(
+                        ruleId="GH.HOST.TEMP",
+                        resourceId=f"host:{host}",
+                        title=f"{host} CPU temperature unknown",
+                        outcome="Stale",
+                        severity="P3",
+                        host=host,
+                        evidence=["Host exporter is not currently reporting fresh measurements."],
+                        actions=["Restore the host monitoring path before judging temperature."],
+                        recovery="Fresh CPU temperature measurements return.",
+                        runbook="RB.COMPUTE.THERMAL",
+                        queue="Investigate",
+                        freshness="stale",
+                    )
+                )
+            continue
+
         cpu = _num(values.get("cpu"))
         load = _num(values.get("load"))
         cpus = _num(values.get("cpus"))
         ram_used = _num(values.get("ram"))
-        temp = _num(values.get("temp"))
-        if enabled("GH.HOST.MEM") and ram_used is not None:
-            available = 100 - ram_used
-            if available <= policy["compute"]["memoryAvailableCritical"]:
-                severity, queue, state = "P2", "Act now", "Active"
-            elif available <= policy["compute"]["memoryAvailableWarning"]:
-                severity, queue, state = "P3", "Investigate today", "Active"
-            else:
-                severity, queue, state = "Informational", "Monitor", "Normal"
-            findings.append(
-                _finding(
-                    ruleId="GH.HOST.MEM",
-                    resourceId=f"host:{host}",
-                    title=f"{host} available memory {available:.1f}%",
-                    category="performance",
-                    severity=severity,
-                    confidence="High",
-                    state=state,
-                    host=host,
-                    evidence=[
-                        f"Available memory {available:.1f}%",
-                        "This uses MemAvailable, not unused cache.",
-                    ],
-                    actions=["Identify memory-heavy services before changing limits."],
-                    recovery=f"Available memory stays above {policy['compute']['memoryAvailableWarning']}%.",
-                    runbook="RB.COMPUTE.MEMORY",
-                    queue=queue,
+        iowait = _num(values.get("iowait"))
+        throttle = _num(values.get("throttle1h"))
+        fan = _num(values.get("fan"))
+        sensors = _host_sensors(snapshot, host)
+        cpu_sensor, cpu_sensors = _cpu_temperature(sensors)
+
+        if enabled("GH.HOST.MEM"):
+            if ram_used is None:
+                add(
+                    evaluation(
+                        ruleId="GH.HOST.MEM",
+                        resourceId=f"host:{host}",
+                        title=f"{host} memory unknown",
+                        outcome="Indeterminate",
+                        severity="P4",
+                        host=host,
+                        evidence=["MemAvailable is missing."],
+                        actions=["Restore memory telemetry."],
+                        recovery="Fresh available-memory measurements return.",
+                        queue="Improve monitoring",
+                        runbook="RB.COMPUTE.MEMORY",
+                    )
                 )
-            )
+            else:
+                available = 100 - ram_used
+                if available <= policy["compute"]["memoryAvailableCritical"]:
+                    severity, queue, outcome = "P2", "Act now", "Violating"
+                elif available <= policy["compute"]["memoryAvailableWarning"]:
+                    severity, queue, outcome = "P3", "Investigate", "Violating"
+                else:
+                    severity, queue, outcome = "Informational", "Informational", "Normal"
+                add(
+                    evaluation(
+                        ruleId="GH.HOST.MEM",
+                        resourceId=f"host:{host}",
+                        title=f"{host} available memory {available:.1f}%",
+                        category="performance",
+                        severity=severity,
+                        outcome=outcome,
+                        host=host,
+                        evidence=[
+                            f"Available memory {available:.1f}%",
+                            "This uses MemAvailable, not unused cache.",
+                        ],
+                        actions=["Identify memory-heavy services before changing limits."],
+                        recovery=f"Available memory stays above {policy['compute']['memoryAvailableWarning']}%.",
+                        runbook="RB.COMPUTE.MEMORY",
+                        queue=queue,
+                        persistRequired=outcome == "Violating",
+                    )
+                )
         if enabled("GH.HOST.LOAD") and load is not None and cpus:
             ratio = load / cpus
             busy = cpu is not None and cpu >= policy["compute"]["cpuWarning"]
-            if ratio >= policy["compute"]["loadPerCpuWarning"] and busy:
-                state, severity, queue = "Active", "P3", "Investigate today"
-            else:
-                state, severity, queue = "Normal", "Informational", "Monitor"
-            findings.append(
-                _finding(
+            violating = ratio >= policy["compute"]["loadPerCpuWarning"] and busy
+            add(
+                evaluation(
                     ruleId="GH.HOST.LOAD",
                     resourceId=f"host:{host}",
                     title=f"{host} load {load:.2f} on {cpus:.0f} CPUs",
                     category="performance",
-                    severity=severity,
+                    severity="P3" if violating else "Informational",
                     confidence="Moderate",
-                    state=state,
+                    outcome="Violating" if violating else "Normal",
                     host=host,
                     evidence=[
                         f"Load1 {load:.2f}",
@@ -314,221 +516,612 @@ def evaluate(snapshot, policy, forecasts=None, previous=None):
                         f"CPU utilization {cpu if cpu is not None else 'unknown'}",
                         "High CPU alone is not treated as an incident.",
                     ],
+                    actions=["Identify busy processes or containers before changing limits."],
                     recovery="Load per CPU falls and CPU utilization is no longer saturated.",
                     runbook="RB.COMPUTE.CPU",
-                    queue=queue,
+                    queue="Investigate" if violating else "Informational",
                 )
             )
-        if enabled("GH.HOST.OOM") and _num(values.get("oom")):
-            findings.append(
-                _finding(
-                    ruleId="GH.HOST.OOM",
-                    resourceId=f"host:{host}",
-                    title=f"{host} OOM kills in the last hour",
-                    category="reliability",
-                    severity="P2",
-                    confidence="Confirmed",
-                    state="Active",
-                    host=host,
-                    evidence=[f"OOM kills {values.get('oom')}"],
-                    runbook="RB.COMPUTE.OOM",
-                    recovery="No further OOM kills in the observation window.",
-                    queue="Act now",
-                )
-            )
-        elif enabled("GH.HOST.OOM") and _num(values.get("oom")) == 0:
-            findings.append(
-                _finding(
-                    ruleId="GH.HOST.OOM",
-                    resourceId=f"host:{host}",
-                    title=f"{host} no recent OOM kills",
-                    severity="Informational",
-                    state="Normal",
-                    host=host,
-                    evidence=["OOM increase over 1h is 0"],
-                )
-            )
-        if enabled("GH.HOST.READONLY") and values.get("readonly") == 1:
-            findings.append(
-                _finding(
-                    ruleId="GH.HOST.READONLY",
-                    resourceId=f"filesystem:{host}:/",
-                    title=f"{host} root filesystem read-only",
-                    category="reliability",
-                    severity="P1",
-                    confidence="Confirmed",
-                    state="Active",
-                    host=host,
-                    evidence=["node_filesystem_readonly for / is 1"],
-                    runbook="RB.FS.READONLY",
-                    recovery="Root filesystem is writable again.",
-                    queue="Act now",
-                )
-            )
-        if enabled("GH.HOST.CLOCK") and values.get("clock") == 0:
-            findings.append(
-                _finding(
-                    ruleId="GH.HOST.CLOCK",
-                    resourceId=f"host:{host}",
-                    title=f"{host} clock unsynchronized",
-                    category="security",
-                    severity="P3",
-                    confidence="High",
-                    state="Active",
-                    host=host,
-                    evidence=["node_timex_sync_status is 0"],
-                    runbook="RB.HOST.CLOCK",
-                    recovery="Clock synchronization returns to healthy.",
-                    queue="Investigate today",
-                )
-            )
-        if enabled("GH.MON.TEXTFILE") and values.get("fileError") == 1:
-            findings.append(
-                _finding(
-                    ruleId="GH.MON.TEXTFILE",
-                    resourceId=f"collector:{host}:textfile",
-                    title=f"{host} textfile collector error",
-                    category="monitoring",
-                    severity="P3",
-                    confidence="Confirmed",
-                    state="Active",
-                    host=host,
-                    evidence=["node_textfile_scrape_error is 1"],
-                    runbook="RB.MONITOR.TEXTFILE",
-                    recovery="Textfile scrape error returns to 0.",
-                    queue="Investigate today",
-                )
-            )
-        if enabled("GH.NET.ERR") and _num(values.get("linkErrors")):
-            findings.append(
-                _finding(
-                    ruleId="GH.NET.ERR",
-                    resourceId=f"host:{host}",
-                    title=f"{host} network interface errors",
-                    category="reliability",
-                    severity="P3",
-                    confidence="High",
-                    state="Active",
-                    host=host,
-                    evidence=[f"Interface error increase over 1h: {values.get('linkErrors')}"],
-                    runbook="RB.NETWORK.ERRORS",
-                    recovery="Error counters stop increasing.",
-                    queue="Investigate today",
-                )
-            )
-        if enabled("GH.HOST.TEMP") and temp is not None and temp >= policy["compute"]["temperatureWarning"]:
-            findings.append(
-                _finding(
-                    ruleId="GH.HOST.TEMP",
-                    resourceId=f"host:{host}",
-                    title=f"{host} temperature {temp:.1f} C",
-                    category="environmental",
-                    severity="P3",
-                    confidence="High",
-                    state="Active",
-                    host=host,
-                    evidence=[f"Peak hwmon sensor {temp:.1f} C"],
-                    runbook="RB.DISK.TEMP",
-                    recovery="Temperature falls below the warning threshold.",
-                    queue="Investigate today",
-                )
-            )
-        if enabled("GH.SEC.SSH"):
-            auth_at = _num(values.get("authAt"))
-            fails = _num(values.get("authFails"))
-            if auth_at is None or fails is None:
-                findings.append(
-                    _finding(
-                        ruleId="GH.SEC.SSH",
+        if enabled("GH.HOST.OOM"):
+            oom = _num(values.get("oom"))
+            if oom:
+                add(
+                    evaluation(
+                        ruleId="GH.HOST.OOM",
                         resourceId=f"host:{host}",
-                        title=f"{host} SSH evidence unavailable",
-                        category="coverage",
-                        severity="P4",
-                        confidence="Confirmed",
-                        state="Active",
+                        title=f"{host} OOM kills in the last hour",
+                        category="reliability",
+                        severity="P2",
+                        outcome="Violating",
                         host=host,
-                        evidence=["SSH collector metrics are absent or stale."],
-                        runbook="RB.SECURITY.SSH",
-                        queue="Improve monitoring coverage",
+                        evidence=[f"OOM kills {oom}"],
+                        actions=["Inspect kernel logs for the killed process and memory pressure."],
+                        runbook="RB.COMPUTE.OOM",
+                        recovery="No further OOM kills in the observation window.",
+                        queue="Act now",
+                        persistRequired=False,
                     )
                 )
-            elif now - auth_at <= 300 and fails >= 5:
-                findings.append(
-                    _finding(
+            elif oom == 0:
+                add(
+                    evaluation(
+                        ruleId="GH.HOST.OOM",
+                        resourceId=f"host:{host}",
+                        title=f"{host} no recent OOM kills",
+                        severity="Informational",
+                        outcome="Normal",
+                        host=host,
+                        evidence=["OOM increase over 1h is 0"],
+                        recovery="No further OOM kills in the observation window.",
+                        immediateRecovery=True,
+                        persistRequired=False,
+                    )
+                )
+        if enabled("GH.HOST.READONLY"):
+            readonly = values.get("readonly")
+            if readonly == 1:
+                add(
+                    evaluation(
+                        ruleId="GH.HOST.READONLY",
+                        resourceId=f"filesystem:{host}:/",
+                        title=f"{host} root filesystem read-only",
+                        category="reliability",
+                        severity="P1",
+                        outcome="Violating",
+                        host=host,
+                        evidence=["node_filesystem_readonly for / is 1"],
+                        actions=["Inspect kernel logs and filesystem health before remounting."],
+                        runbook="RB.FS.READONLY",
+                        recovery="Root filesystem is writable again.",
+                        queue="Act now",
+                        persistRequired=False,
+                    )
+                )
+            elif readonly == 0:
+                add(
+                    evaluation(
+                        ruleId="GH.HOST.READONLY",
+                        resourceId=f"filesystem:{host}:/",
+                        title=f"{host} root filesystem writable",
+                        outcome="Normal",
+                        severity="Informational",
+                        host=host,
+                        evidence=["Root filesystem is writable."],
+                        immediateRecovery=True,
+                        persistRequired=False,
+                    )
+                )
+        if enabled("GH.HOST.CLOCK"):
+            clock = values.get("clock")
+            if clock == 0:
+                add(
+                    evaluation(
+                        ruleId="GH.HOST.CLOCK",
+                        resourceId=f"host:{host}",
+                        title=f"{host} clock unsynchronized",
+                        category="security",
+                        severity="P3",
+                        outcome="Violating",
+                        host=host,
+                        evidence=["node_timex_sync_status is 0"],
+                        actions=["Check time synchronization on the host."],
+                        runbook="RB.HOST.CLOCK",
+                        recovery="Clock synchronization returns to healthy.",
+                        queue="Investigate",
+                    )
+                )
+            elif clock == 1:
+                add(
+                    evaluation(
+                        ruleId="GH.HOST.CLOCK",
+                        resourceId=f"host:{host}",
+                        title=f"{host} clock synchronized",
+                        outcome="Normal",
+                        severity="Informational",
+                        host=host,
+                        evidence=["node_timex_sync_status is 1"],
+                        immediateRecovery=True,
+                        persistRequired=False,
+                    )
+                )
+        if enabled("GH.MON.TEXTFILE"):
+            file_error = values.get("fileError")
+            if file_error == 1:
+                add(
+                    evaluation(
+                        ruleId="GH.MON.TEXTFILE",
+                        resourceId=f"collector:{host}:textfile",
+                        title=f"{host} textfile collector error",
+                        category="monitoring",
+                        severity="P3",
+                        outcome="Violating",
+                        host=host,
+                        evidence=["node_textfile_scrape_error is 1"],
+                        actions=["Check textfile ownership and permissions."],
+                        runbook="RB.MONITOR.TEXTFILE",
+                        recovery="Textfile scrape error returns to 0.",
+                        queue="Investigate",
+                    )
+                )
+            elif file_error == 0:
+                add(
+                    evaluation(
+                        ruleId="GH.MON.TEXTFILE",
+                        resourceId=f"collector:{host}:textfile",
+                        title=f"{host} textfile collector healthy",
+                        outcome="Normal",
+                        severity="Informational",
+                        host=host,
+                        evidence=["node_textfile_scrape_error is 0"],
+                        immediateRecovery=True,
+                        persistRequired=False,
+                    )
+                )
+        if enabled("GH.NET.ERR"):
+            errors = _num(values.get("linkErrors"))
+            if errors:
+                add(
+                    evaluation(
+                        ruleId="GH.NET.ERR",
+                        resourceId=f"host:{host}",
+                        title=f"{host} network interface errors",
+                        category="reliability",
+                        severity="P3",
+                        outcome="Violating",
+                        host=host,
+                        evidence=[f"Interface error increase over 1h: {errors}"],
+                        actions=["Inspect interface error counters on the host."],
+                        runbook="RB.NETWORK.ERRORS",
+                        recovery="Error counters stop increasing.",
+                        queue="Investigate",
+                    )
+                )
+            elif errors == 0:
+                add(
+                    evaluation(
+                        ruleId="GH.NET.ERR",
+                        resourceId=f"host:{host}",
+                        title=f"{host} no recent interface errors",
+                        outcome="Normal",
+                        severity="Informational",
+                        host=host,
+                        evidence=["Interface error increase over 1h is 0"],
+                        immediateRecovery=True,
+                        persistRequired=False,
+                    )
+                )
+
+        if enabled("GH.HOST.TEMP"):
+            hist = (history.get("thermal") or {}).get(host) or {}
+            if not cpu_sensor:
+                add(
+                    evaluation(
+                        ruleId="GH.HOST.TEMP",
+                        resourceId=f"host:{host}",
+                        title=f"{host} CPU temperature unclassified",
+                        outcome="Indeterminate",
+                        severity="P4",
+                        host=host,
+                        evidence=[
+                            "No classified CPU package or core sensor is available.",
+                            "The maximum hwmon value is not treated as CPU temperature.",
+                        ],
+                        actions=["Identify CPU thermal sensors from hwmon labels."],
+                        recovery="A classified CPU temperature sensor reports fresh values.",
+                        runbook="RB.COMPUTE.THERMAL",
+                        queue="Improve monitoring",
+                        limitations=["Unclassified sensors are excluded from the CPU rule."],
+                    )
+                )
+            else:
+                temp = cpu_sensor["value"]
+                evidence = [
+                    f"CPU {cpu_sensor['class']} {cpu_sensor.get('label') or cpu_sensor.get('sensor')} on {cpu_sensor.get('chip')} is {temp:.1f} C",
+                    f"Operator policy warning {thermal_warn} C; recovery below {thermal_recover} C",
+                    "Thresholds are operator policy, not a universal CPU maximum.",
+                ]
+                if cpu is not None:
+                    evidence.append(f"CPU utilization {cpu:.1f}%")
+                if load is not None:
+                    evidence.append(f"Load1 {load:.2f}")
+                if iowait is not None:
+                    evidence.append(f"I/O wait {iowait:.1f}%")
+                if throttle is not None:
+                    evidence.append(f"Thermal throttle increase 1h {throttle:.0f}")
+                if fan is not None:
+                    evidence.append(f"Fan RPM {fan:.0f}")
+                else:
+                    evidence.append("Fan RPM is not reported for this host.")
+                if hist:
+                    evidence.append(
+                        f"6h peak {hist.get('peak', temp):.1f} C, {hist.get('minutesAbove', 0):.0f} min >= {thermal_warn} C, {hist.get('excursions', 0)} excursions"
+                    )
+                measurements = {
+                    "cpuTemp": temp,
+                    "sensor": cpu_sensor.get("label") or cpu_sensor.get("sensor"),
+                    "chip": cpu_sensor.get("chip"),
+                    "class": cpu_sensor["class"],
+                    "cpu": cpu,
+                    "load": load,
+                    "iowait": iowait,
+                    "throttle1h": throttle,
+                }
+                if temp >= thermal_warn:
+                    add(
+                        evaluation(
+                            ruleId="GH.HOST.TEMP",
+                            resourceId=f"host:{host}",
+                            title=f"{host} CPU temperature {temp:.1f} C",
+                            category="environmental",
+                            severity="P2" if temp >= thermal_warn + 10 else "P3",
+                            outcome="Violating",
+                            host=host,
+                            evidence=evidence,
+                            probableCauses=["Sustained CPU load", "Restricted airflow or cooling"],
+                            alternatives=["Transient compile or backup workload"],
+                            actions=[
+                                "Inspect current workload and classified CPU sensors before changing cooling."
+                            ],
+                            diagnostics=[
+                                "Compare package and core sensors.",
+                                "Check CPU utilization, I/O wait and throttle counters.",
+                            ],
+                            recovery=f"CPU temperature remains below {thermal_recover:.0f} C with fresh measurements.",
+                            runbook="RB.COMPUTE.THERMAL",
+                            queue="Investigate",
+                            persistRequired=True,
+                            persistSeconds=policy.get("lifecycle", {}).get("thermalPersistSeconds", 120),
+                            recoverSeconds=policy.get("lifecycle", {}).get("thermalRecoverSeconds", 180),
+                            measurements=measurements,
+                            thresholds={"warning": thermal_warn, "recover": thermal_recover},
+                            why="Sustained CPU temperature above operator policy can cause throttling or instability.",
+                            evaluatedAt=now,
+                            freshness="fresh",
+                        )
+                    )
+                else:
+                    eligible = temp < thermal_recover
+                    add(
+                        evaluation(
+                            ruleId="GH.HOST.TEMP",
+                            resourceId=f"host:{host}",
+                            title=f"{host} CPU temperature {temp:.1f} C",
+                            category="environmental",
+                            severity="Informational",
+                            outcome="Normal",
+                            host=host,
+                            evidence=evidence,
+                            recovery=f"CPU temperature remains below {thermal_recover:.0f} C.",
+                            runbook="RB.COMPUTE.THERMAL",
+                            recoveryEligible=eligible,
+                            recoverSeconds=policy.get("lifecycle", {}).get("thermalRecoverSeconds", 180),
+                            measurements=measurements,
+                            thresholds={"warning": thermal_warn, "recover": thermal_recover},
+                            evaluatedAt=now,
+                            freshness="fresh",
+                        )
+                    )
+                if (
+                    enabled("GH.HOST.TEMP.HIST")
+                    and hist
+                    and hist.get("excursions", 0) >= 3
+                ):
+                    hist_evidence = list(evidence)
+                    if temp < thermal_warn:
+                        hist_evidence.extend(
+                            [
+                                "Current CPU temperature is within policy.",
+                                "Historical excursions are a maintenance finding, not a currently active thermal incident.",
+                            ]
+                        )
+                    else:
+                        hist_evidence.append(
+                            "Historical excursions remain significant while the current CPU temperature is also above policy."
+                        )
+                    add(
+                        evaluation(
+                            ruleId="GH.HOST.TEMP.HIST",
+                            resourceId=f"host:{host}",
+                            title=f"{host} historical CPU thermal excursions",
+                            category="maintenance",
+                            severity="P4",
+                            outcome="Violating",
+                            host=host,
+                            evidence=hist_evidence,
+                            actions=[
+                                "Review cooling, workload and throttle history during a maintenance window."
+                            ],
+                            completion="Operator records the thermal review and confirms current temperature remains in range.",
+                            recovery="Operator records the thermal review. Current temperature recovery is evaluated separately.",
+                            runbook="RB.COMPUTE.THERMAL",
+                            queue="Schedule maintenance",
+                            persistRequired=False,
+                            recoveryMode="manual",
+                            why="Repeated excursions can indicate cooling or workload issues even after temperature recovers.",
+                        )
+                    )
+                elif enabled("GH.HOST.TEMP.HIST"):
+                    add(
+                        evaluation(
+                            ruleId="GH.HOST.TEMP.HIST",
+                            resourceId=f"host:{host}",
+                            title=f"{host} no significant historical thermal excursions",
+                            outcome="Normal",
+                            severity="Informational",
+                            host=host,
+                            evidence=["Historical CPU excursions are below the maintenance threshold."],
+                            immediateRecovery=True,
+                            persistRequired=False,
+                        )
+                    )
+
+        ssh_expected.append(host)
+        auth_at = _num(values.get("authAt"))
+        fails = _num(values.get("authFails"))
+        if auth_at is None or fails is None:
+            ssh_uncovered.append(host)
+        else:
+            ssh_covered.append(host)
+            if enabled("GH.SEC.SSH") and now - auth_at <= 300 and fails >= 5:
+                add(
+                    evaluation(
                         ruleId="GH.SEC.SSH",
                         resourceId=f"host:{host}",
                         title=f"{host} SSH failure burst",
                         category="security",
                         severity="P3",
-                        confidence="High",
-                        state="Active",
-                        host=host,
-                        evidence=[f"{fails:.0f} failures in 15m", "Failed logins do not prove compromise."],
-                        runbook="RB.SECURITY.SSH",
-                        recovery="Failure count falls below 5 with a fresh collector.",
-                        queue="Investigate today",
-                    )
-                )
-        if enabled("GH.BKP.EVIDENCE"):
-            backup = _num(values.get("backupAt"))
-            restore = _num(values.get("restoreAt"))
-            if backup is None or restore is None:
-                findings.append(
-                    _finding(
-                        ruleId="GH.BKP.EVIDENCE",
-                        resourceId=f"host:{host}",
-                        title=f"{host} backup evidence missing",
-                        category="protection",
-                        severity="P4",
-                        confidence="Confirmed",
-                        state="Active",
+                        outcome="Violating",
                         host=host,
                         evidence=[
-                            "Backup or restore timestamps are absent.",
-                            "Missing evidence is not a successful backup.",
+                            f"{fails:.0f} failures in 15m",
+                            "Failed logins do not prove compromise.",
                         ],
-                        runbook="RB.BACKUP.OVERDUE",
-                        queue="Improve monitoring coverage",
+                        actions=["Review authentication logs without copying secrets to the kiosk."],
+                        runbook="RB.SECURITY.SSH",
+                        recovery="Failure count falls below 5 with a fresh collector.",
+                        queue="Investigate",
                     )
                 )
-            else:
-                if now - backup > 36 * 3600:
-                    findings.append(
-                        _finding(
-                            ruleId="GH.BKP.OVERDUE",
-                            resourceId=f"host:{host}",
-                            title=f"{host} backup overdue",
-                            category="protection",
-                            severity="P3",
-                            confidence="High",
-                            state="Active",
-                            host=host,
-                            evidence=[f"Backup age {(now - backup) / 3600:.1f}h"],
-                            runbook="RB.BACKUP.OVERDUE",
-                            recovery="A fresh backup completion timestamp is observed.",
-                            queue="Schedule maintenance",
-                        )
+            elif enabled("GH.SEC.SSH"):
+                add(
+                    evaluation(
+                        ruleId="GH.SEC.SSH",
+                        resourceId=f"host:{host}",
+                        title=f"{host} SSH failures normal",
+                        outcome="Normal",
+                        severity="Informational",
+                        host=host,
+                        evidence=[f"SSH failures in 15m: {fails:.0f}"],
+                        immediateRecovery=True,
+                        persistRequired=False,
                     )
-                if now - restore > 90 * 86400:
-                    findings.append(
-                        _finding(
-                            ruleId="GH.BKP.RESTORE",
-                            resourceId=f"host:{host}",
-                            title=f"{host} restore verification overdue",
-                            category="protection",
-                            severity="P3",
-                            confidence="High",
-                            state="Active",
-                            host=host,
-                            evidence=[f"Restore verification age {(now - restore) / 86400:.1f}d"],
-                            runbook="RB.BACKUP.RESTORE",
-                            recovery="A restore verification timestamp is observed.",
-                            queue="Schedule maintenance",
-                        )
+                )
+
+        backup_expected.append(host)
+        backup = _num(values.get("backupAt"))
+        restore = _num(values.get("restoreAt"))
+        if backup is None:
+            backup_uncovered.append(host)
+        else:
+            backup_covered.append(host)
+            if enabled("GH.BKP.OVERDUE") and now - backup > 36 * 3600:
+                add(
+                    evaluation(
+                        ruleId="GH.BKP.OVERDUE",
+                        resourceId=f"host:{host}",
+                        title=f"{host} backup overdue",
+                        category="protection",
+                        severity="P3",
+                        outcome="Violating",
+                        host=host,
+                        evidence=[f"Backup age {(now - backup) / 3600:.1f}h"],
+                        actions=["Inspect backup job logs. RAID is not a backup."],
+                        runbook="RB.BACKUP.OVERDUE",
+                        recovery="A fresh backup completion timestamp is observed.",
+                        queue="Schedule maintenance",
                     )
+                )
+            elif enabled("GH.BKP.OVERDUE"):
+                add(
+                    evaluation(
+                        ruleId="GH.BKP.OVERDUE",
+                        resourceId=f"host:{host}",
+                        title=f"{host} backup age acceptable",
+                        outcome="Normal",
+                        severity="Informational",
+                        host=host,
+                        evidence=[f"Backup age {(now - backup) / 3600:.1f}h"],
+                        immediateRecovery=True,
+                    )
+                )
+        if restore is None:
+            restore_uncovered.append(host)
+        elif enabled("GH.BKP.RESTORE") and now - restore > 90 * 86400:
+            add(
+                evaluation(
+                    ruleId="GH.BKP.RESTORE",
+                    resourceId=f"host:{host}",
+                    title=f"{host} restore verification overdue",
+                    category="protection",
+                    severity="P3",
+                    outcome="Violating",
+                    host=host,
+                    evidence=[f"Restore verification age {(now - restore) / 86400:.1f}d"],
+                    actions=["Confirm the last restore test record."],
+                    runbook="RB.BACKUP.RESTORE",
+                    recovery="A restore verification timestamp is observed.",
+                    queue="Schedule maintenance",
+                )
+            )
+        elif enabled("GH.BKP.RESTORE") and restore is not None:
+            add(
+                evaluation(
+                    ruleId="GH.BKP.RESTORE",
+                    resourceId=f"host:{host}",
+                    title=f"{host} restore verification current",
+                    outcome="Normal",
+                    severity="Informational",
+                    host=host,
+                    evidence=[f"Restore verification age {(now - restore) / 86400:.1f}d"],
+                    immediateRecovery=True,
+                )
+            )
+
+    if enabled("GH.SEC.SSH.COVERAGE") and ssh_expected:
+        if ssh_uncovered:
+            add(
+                evaluation(
+                    ruleId="GH.SEC.SSH.COVERAGE",
+                    resourceId="coverage:ssh",
+                    title=f"SSH authentication telemetry: {len(ssh_covered)} of {len(ssh_expected)} expected hosts covered",
+                    category="coverage",
+                    severity="P4",
+                    outcome="Violating",
+                    host="",
+                    hosts=ssh_expected,
+                    scope="infrastructure",
+                    evidence=[
+                        f"Expected hosts: {', '.join(ssh_expected)}",
+                        f"Covered hosts: {', '.join(ssh_covered) or 'none'}",
+                        f"Uncovered hosts: {', '.join(ssh_uncovered)}",
+                    ],
+                    affected=ssh_uncovered,
+                    actions=["Install or repair the SSH evidence collector on each uncovered host."],
+                    recovery="Valid SSH collector measurements become available on every expected host.",
+                    runbook="RB.SECURITY.SSH.COVERAGE",
+                    queue="Improve monitoring",
+                    persistRequired=False,
+                    why="Missing SSH telemetry is a coverage gap, not an authentication burst.",
+                )
+            )
+        else:
+            add(
+                evaluation(
+                    ruleId="GH.SEC.SSH.COVERAGE",
+                    resourceId="coverage:ssh",
+                    title="SSH authentication telemetry covers every expected host",
+                    outcome="Normal",
+                    severity="Informational",
+                    scope="infrastructure",
+                    hosts=ssh_expected,
+                    evidence=[f"Covered hosts: {', '.join(ssh_covered)}"],
+                    immediateRecovery=True,
+                    persistRequired=False,
+                )
+            )
+        for ident, row in previous.items():
+            if ident.startswith("GH.SEC.SSH:host:") or ident == "GH.SEC.SSH:coverage:GH.SEC.SSH":
+                add(
+                    evaluation(
+                        ruleId=row.get("ruleId") or "GH.SEC.SSH",
+                        resourceId=row.get("resourceId"),
+                        title="Superseded SSH coverage identity",
+                        outcome="Not applicable",
+                        severity="Informational",
+                        evidence=["Coverage is now evaluated as an infrastructure-wide finding."],
+                        persistRequired=False,
+                    )
+                )
+
+    if enabled("GH.BKP.EVIDENCE") and backup_expected:
+        if backup_uncovered:
+            add(
+                evaluation(
+                    ruleId="GH.BKP.EVIDENCE",
+                    resourceId="coverage:backup",
+                    title=f"Backup evidence: {len(backup_covered)} of {len(backup_expected)} expected hosts covered",
+                    category="coverage",
+                    severity="P4",
+                    outcome="Violating",
+                    hosts=backup_expected,
+                    scope="infrastructure",
+                    evidence=[
+                        f"Expected hosts: {', '.join(backup_expected)}",
+                        f"Covered hosts: {', '.join(backup_covered) or 'none'}",
+                        f"Uncovered hosts: {', '.join(backup_uncovered)}",
+                        "Missing evidence is not a successful backup.",
+                    ],
+                    affected=backup_uncovered,
+                    actions=["Install or repair the backup evidence collector on each uncovered host."],
+                    recovery="Valid backup timestamps become available on every expected host.",
+                    runbook="RB.BACKUP.EVIDENCE",
+                    queue="Improve monitoring",
+                    persistRequired=False,
+                )
+            )
+        else:
+            add(
+                evaluation(
+                    ruleId="GH.BKP.EVIDENCE",
+                    resourceId="coverage:backup",
+                    title="Backup evidence covers every expected host",
+                    outcome="Normal",
+                    severity="Informational",
+                    hosts=backup_expected,
+                    evidence=[f"Covered hosts: {', '.join(backup_covered)}"],
+                    immediateRecovery=True,
+                    persistRequired=False,
+                )
+            )
+        for ident, row in previous.items():
+            if ident.startswith("GH.BKP.EVIDENCE:host:") or ident == "GH.BKP.EVIDENCE:coverage:GH.BKP.EVIDENCE":
+                add(
+                    evaluation(
+                        ruleId="GH.BKP.EVIDENCE",
+                        resourceId=row.get("resourceId"),
+                        title="Superseded backup coverage identity",
+                        outcome="Not applicable",
+                        severity="Informational",
+                        evidence=["Coverage is now evaluated as an infrastructure-wide finding."],
+                        persistRequired=False,
+                    )
+                )
+
+    if enabled("GH.BKP.RESTORE.MISSING") and backup_expected:
+        if restore_uncovered:
+            add(
+                evaluation(
+                    ruleId="GH.BKP.RESTORE.MISSING",
+                    resourceId="coverage:restore",
+                    title=f"Restore verification evidence: {len(backup_expected) - len(restore_uncovered)} of {len(backup_expected)} expected hosts covered",
+                    category="coverage",
+                    severity="P4",
+                    outcome="Violating",
+                    hosts=backup_expected,
+                    scope="infrastructure",
+                    evidence=[
+                        f"Uncovered hosts: {', '.join(restore_uncovered)}",
+                        "Missing restore evidence is not a successful restore test.",
+                    ],
+                    affected=restore_uncovered,
+                    actions=["Install or repair restore-verification evidence on each uncovered host."],
+                    recovery="Valid restore verification timestamps become available.",
+                    runbook="RB.BACKUP.RESTORE",
+                    queue="Improve monitoring",
+                    persistRequired=False,
+                )
+            )
+        else:
+            add(
+                evaluation(
+                    ruleId="GH.BKP.RESTORE.MISSING",
+                    resourceId="coverage:restore",
+                    title="Restore verification evidence covers every expected host",
+                    outcome="Normal",
+                    severity="Informational",
+                    immediateRecovery=True,
+                    persistRequired=False,
+                    evidence=["Restore timestamps are present."],
+                )
+            )
 
     vendor_hosts = set()
     qnap_health = {"pool": False, "raid": False, "disk": False}
+    pools = {}
+    disks = {}
+    members = {}
+    mounts = []
+    volumes = []
     for row in stores:
         host = row.get("host")
         kind = row.get("kind")
@@ -547,24 +1140,38 @@ def evaluate(snapshot, policy, forecasts=None, previous=None):
             limit = policy["freshness"]["collectorSeconds"]
             if enabled("GH.MON.COLLECTOR"):
                 if stamp is None or now - stamp > limit or now < stamp - 30:
-                    findings.append(
-                        _finding(
+                    add(
+                        evaluation(
                             ruleId="GH.MON.COLLECTOR",
                             resourceId=f"collector:{host}:{source or name}",
                             title=f"{host} {name} collector stale",
                             category="monitoring",
                             severity="P3",
-                            confidence="High",
-                            state="Active",
+                            outcome="Violating",
                             host=host,
                             evidence=[
                                 "Exporter scrape is up",
                                 f"Collector timestamp {stamp}",
                                 "Stale collector data is not a hardware failure.",
                             ],
+                            actions=["Repair the collector timer or service."],
                             runbook="RB.STORAGE.COLLECTOR",
                             recovery="Collector completion timestamp advances.",
-                            queue="Investigate today",
+                            queue="Investigate",
+                        )
+                    )
+                else:
+                    add(
+                        evaluation(
+                            ruleId="GH.MON.COLLECTOR",
+                            resourceId=f"collector:{host}:{source or name}",
+                            title=f"{host} {name} collector fresh",
+                            outcome="Normal",
+                            severity="Informational",
+                            host=host,
+                            evidence=[f"Collector age {now - stamp:.0f}s"],
+                            immediateRecovery=True,
+                            persistRequired=False,
                         )
                     )
             continue
@@ -572,8 +1179,9 @@ def evaluate(snapshot, policy, forecasts=None, previous=None):
             continue
         if kind == "Volume" and extra.startswith("QNAP"):
             vendor_hosts.add(host)
+            volumes.append(row)
             size, free = _num(fields.get("size")), _num(fields.get("free"))
-            finding = _capacity_finding(
+            finding = _capacity_eval(
                 "GH.CAP.VOLUME",
                 f"volume:{host}:{name}",
                 name,
@@ -583,38 +1191,50 @@ def evaluate(snapshot, policy, forecasts=None, previous=None):
                 free,
                 policy,
                 extra=[f"Reported state {fields.get('state') or 'unknown'}"],
+                now=now,
             )
-            forecast = forecasts.get(f"volume:{host}:{name}")
-            if forecast:
-                finding["forecast"] = forecast
-                if forecast.get("status") != "ok":
-                    finding["evidence"].append(
-                        "Capacity forecast withheld: " + forecast.get("reason", "insufficient history")
-                    )
+            attach_forecast(finding, forecasts, f"volume:{host}:{name}")
             if enabled("GH.CAP.VOLUME"):
-                findings.append(
-                    _hold_capacity(finding, prior("GH.CAP.VOLUME", f"volume:{host}:{name}"))
-                )
+                add(_hold_capacity(finding, prior("GH.CAP.VOLUME", f"volume:{host}:{name}")))
             state = str(fields.get("state") or "").upper()
-            if enabled("GH.QNAP.STATE") and state in ("WARNING", "WARN"):
-                findings.append(
-                    _finding(
-                        ruleId="GH.QNAP.STATE",
-                        resourceId=f"volume:{host}:{name}",
-                        title=f"{name} reported WARNING",
-                        category="reliability",
-                        severity="P2",
-                        confidence="Confirmed",
-                        state="Active",
-                        host=host,
-                        evidence=[f"Vendor volume state {fields.get('state')}"],
-                        probableCauses=["Capacity threshold on the appliance"],
-                        alternatives=["Vendor health condition not exposed by current tables"],
-                        runbook="RB.STORAGE.CAPACITY",
-                        recovery="Appliance reports a non-warning volume state.",
-                        queue="Act now",
+            if enabled("GH.QNAP.STATE"):
+                if state in ("WARNING", "WARN"):
+                    add(
+                        evaluation(
+                            ruleId="GH.QNAP.STATE",
+                            resourceId=f"volume:{host}:{name}",
+                            title=f"{name} reported WARNING",
+                            category="reliability",
+                            severity="P2",
+                            outcome="Violating",
+                            host=host,
+                            evidence=[
+                                f"Vendor volume state {fields.get('state')}",
+                                "This is an appliance-reported volume state, not RAID health.",
+                            ],
+                            probableCauses=["Capacity threshold on the appliance"],
+                            alternatives=["Vendor health condition not exposed by current tables"],
+                            actions=["Inspect the appliance volume state and capacity evidence."],
+                            runbook="RB.STORAGE.CAPACITY",
+                            recovery="Appliance reports a non-warning volume state.",
+                            queue="Act now",
+                            persistRequired=False,
+                        )
                     )
-                )
+                elif state:
+                    add(
+                        evaluation(
+                            ruleId="GH.QNAP.STATE",
+                            resourceId=f"volume:{host}:{name}",
+                            title=f"{name} reported {state}",
+                            outcome="Normal",
+                            severity="Informational",
+                            host=host,
+                            evidence=[f"Vendor volume state {fields.get('state')}"],
+                            immediateRecovery=True,
+                            persistRequired=False,
+                        )
+                    )
         if kind == "Pool" and row.get("job") == "qnap":
             qnap_health["pool"] = True
         if kind == "RAID":
@@ -622,129 +1242,186 @@ def evaluate(snapshot, policy, forecasts=None, previous=None):
         if kind == "Disk" and row.get("job") == "qnap":
             qnap_health["disk"] = True
         if kind == "Pool" and row.get("job") != "qnap":
+            pools[(host, name)] = row
             size, free = _num(fields.get("size")), _num(fields.get("free"))
+            finding = _capacity_eval(
+                "GH.CAP.POOL",
+                f"pool:{host}:{name}",
+                name,
+                host,
+                "pool",
+                size,
+                free,
+                policy,
+                now=now,
+                measured=row.get("at"),
+            )
+            attach_forecast(finding, forecasts, f"pool:{host}:{name}")
             if enabled("GH.CAP.POOL"):
-                findings.append(
-                    _hold_capacity(
-                        _capacity_finding(
-                            "GH.CAP.POOL",
-                            f"pool:{host}:{name}",
-                            name,
-                            host,
-                            "pool",
-                            size,
-                            free,
-                            policy,
-                        ),
-                        prior("GH.CAP.POOL", f"pool:{host}:{name}"),
-                    )
-                )
+                add(_hold_capacity(finding, prior("GH.CAP.POOL", f"pool:{host}:{name}")))
             state = str(fields.get("state") or "").upper()
             if enabled("GH.ZFS.POOL"):
                 if not state:
-                    pool_state = "Unknown"
-                    severity = "P3"
+                    outcome, severity, pool_state = "Indeterminate", "P3", "Unknown"
                 elif state == "ONLINE":
-                    pool_state = "Normal"
-                    severity = "Informational"
+                    outcome, severity, pool_state = "Normal", "Informational", "Normal"
                 elif state in FAILED_ZFS or "DEGRAD" in state:
-                    pool_state = "Active"
-                    severity = "P1" if state != "DEGRADED" else "P2"
+                    outcome, severity, pool_state = "Violating", "P1" if state != "DEGRADED" else "P2", "Active"
                 else:
-                    pool_state = "Active"
-                    severity = "P2"
-                findings.append(
-                    _finding(
+                    outcome, severity, pool_state = "Violating", "P2", "Active"
+                add(
+                    evaluation(
                         ruleId="GH.ZFS.POOL",
                         resourceId=f"pool:{host}:{name}",
                         title=f"Pool {name} {state or 'unknown'}",
                         category="reliability",
                         severity=severity,
-                        confidence="Confirmed" if state else "Unknown",
-                        state=pool_state,
+                        outcome=outcome,
+                        state=pool_state if outcome != "Normal" else "Normal",
                         host=host,
                         pool=name,
                         evidence=[
                             f"Pool state {state or 'missing'}",
                             f"Topology {fields.get('topology') or 'unreported'}",
                         ],
+                        actions=["Inspect zpool status and protect data before any replacement."],
                         runbook="RB.ZFS.DEGRADED",
                         recovery="Pool returns to ONLINE with fresh collector data.",
-                        queue="Act now" if pool_state == "Active" else "Monitor",
+                        queue="Act now" if outcome == "Violating" else "Informational",
+                        persistRequired=False,
                     )
                 )
         if kind == "Member":
+            members[(host, name)] = row
             checksum = _num(fields.get("checksum")) or 0
             rise = _num(fields.get("checksumRise")) or 0
             read = _num(fields.get("read")) or 0
             write = _num(fields.get("write")) or 0
             member_state = str(fields.get("state") or fields.get("memberState") or "").upper()
-            if enabled("GH.ZFS.MEMBER") and member_state and member_state != "ONLINE":
-                findings.append(
-                    _finding(
-                        ruleId="GH.ZFS.MEMBER",
-                        resourceId=f"disk:{host}:{name}",
-                        title=f"Member {name} {member_state}",
-                        category="reliability",
-                        severity="P1",
-                        confidence="Confirmed",
-                        state="Active",
-                        host=host,
-                        evidence=[f"Member state {member_state}"],
-                        runbook="RB.ZFS.DEGRADED",
-                        recovery="Member returns to ONLINE.",
-                        queue="Act now",
+            trend = counter_trend(((history.get("checksum") or {}).get(f"{host}:{name}") or []))
+            if enabled("GH.ZFS.MEMBER"):
+                if member_state and member_state != "ONLINE":
+                    add(
+                        evaluation(
+                            ruleId="GH.ZFS.MEMBER",
+                            resourceId=f"disk:{host}:{name}",
+                            title=f"Member {name} {member_state}",
+                            category="reliability",
+                            severity="P1",
+                            outcome="Violating",
+                            host=host,
+                            evidence=[f"Member state {member_state}"],
+                            actions=["Inspect pool membership and protect data."],
+                            runbook="RB.ZFS.DEGRADED",
+                            recovery="Member returns to ONLINE.",
+                            queue="Act now",
+                            persistRequired=False,
+                        )
                     )
-                )
-            if enabled("GH.ZFS.ERROR.RISE") and rise > 0:
-                findings.append(
-                    _finding(
-                        ruleId="GH.ZFS.ERROR.RISE",
-                        resourceId=f"disk:{host}:{name}",
-                        title=f"{name} ZFS errors increasing",
-                        category="reliability",
-                        severity="P2",
-                        confidence="High",
-                        state="Active",
-                        host=host,
-                        pool=extra or row.get("pool") or "",
-                        evidence=[
-                            f"Checksum increase 1h {rise}",
-                            f"Read counter {read}",
-                            f"Write counter {write}",
-                        ],
-                        runbook="RB.ZFS.ERRORS",
-                        recovery="Error counters stop increasing.",
-                        queue="Act now",
+                elif member_state == "ONLINE":
+                    add(
+                        evaluation(
+                            ruleId="GH.ZFS.MEMBER",
+                            resourceId=f"disk:{host}:{name}",
+                            title=f"Member {name} ONLINE",
+                            outcome="Normal",
+                            severity="Informational",
+                            host=host,
+                            evidence=["Member state ONLINE"],
+                            immediateRecovery=True,
+                            persistRequired=False,
+                        )
                     )
-                )
-            elif enabled("GH.ZFS.ERROR.HIST") and (checksum > 0 or read > 0 or write > 0):
-                findings.append(
-                    _finding(
-                        ruleId="GH.ZFS.ERROR.HIST",
-                        resourceId=f"disk:{host}:{name}",
-                        title=f"{name} historical ZFS errors",
-                        category="reliability",
-                        severity="P3",
-                        confidence="Confirmed",
-                        state="Active",
-                        host=host,
-                        pool=extra or row.get("pool") or "",
-                        evidence=[
-                            f"Checksum counter {checksum:.0f}",
-                            f"Read counter {read:.0f}",
-                            f"Write counter {write:.0f}",
-                            "The checksum counter is not increasing in the last hour.",
-                            "Historical errors are not an active disk failure.",
-                        ],
-                        probableCauses=["Past transient I/O or path errors"],
-                        alternatives=["Counter has not been cleared after an earlier event"],
-                        runbook="RB.ZFS.ERRORS",
-                        recovery="Operator records the historical counter and confirms it remains stable.",
-                        queue="Schedule maintenance",
+            if enabled("GH.ZFS.ERROR.RISE"):
+                if rise > 0 or trend.get("kind") == "increasing":
+                    add(
+                        evaluation(
+                            ruleId="GH.ZFS.ERROR.RISE",
+                            resourceId=f"disk:{host}:{name}",
+                            title=f"{name} ZFS errors increasing",
+                            category="reliability",
+                            severity="P2",
+                            outcome="Violating",
+                            host=host,
+                            pool=extra or row.get("pool") or "",
+                            evidence=[
+                                f"Checksum increase 1h {rise}",
+                                f"Read counter {read}",
+                                f"Write counter {write}",
+                                f"Historical trend {trend.get('kind')}",
+                            ],
+                            actions=["Verify backups and inspect the device path."],
+                            runbook="RB.ZFS.ERRORS",
+                            recovery="Error counters stop increasing.",
+                            queue="Act now",
+                            persistRequired=False,
+                        )
                     )
-                )
+                else:
+                    add(
+                        evaluation(
+                            ruleId="GH.ZFS.ERROR.RISE",
+                            resourceId=f"disk:{host}:{name}",
+                            title=f"{name} ZFS errors not increasing",
+                            outcome="Normal",
+                            severity="Informational",
+                            host=host,
+                            evidence=[f"Checksum increase 1h {rise}"],
+                            immediateRecovery=True,
+                            persistRequired=False,
+                        )
+                    )
+            if enabled("GH.ZFS.ERROR.HIST"):
+                if checksum > 0 or read > 0 or write > 0:
+                    kind_trend = trend.get("kind") or "unknown"
+                    add(
+                        evaluation(
+                            ruleId="GH.ZFS.ERROR.HIST",
+                            resourceId=f"disk:{host}:{name}",
+                            title=f"{name} historical ZFS errors",
+                            category="reliability",
+                            severity="P3",
+                            outcome="Violating",
+                            host=host,
+                            pool=extra or row.get("pool") or "",
+                            evidence=[
+                                f"Checksum counter {checksum:.0f}",
+                                f"Read counter {read:.0f}",
+                                f"Write counter {write:.0f}",
+                                f"Historical checksum trend {kind_trend} from {trend.get('samples', 0)} samples",
+                                "Historical errors are not an active disk failure.",
+                                "A counter reset is not treated as a successful repair.",
+                            ],
+                            probableCauses=["Past transient I/O or path errors"],
+                            alternatives=["Counter has not been cleared after an earlier event"],
+                            actions=[
+                                "Record the historical counter and confirm it remains stable."
+                            ],
+                            runbook="RB.ZFS.ERRORS",
+                            recovery="Operator records the historical counter and confirms it remains stable.",
+                            completion="Operator records the historical counter and confirms it remains stable.",
+                            queue="Schedule maintenance",
+                            persistRequired=False,
+                            recoveryMode="manual",
+                            measurements={"checksum": checksum, "trend": kind_trend},
+                        )
+                    )
+                else:
+                    add(
+                        evaluation(
+                            ruleId="GH.ZFS.ERROR.HIST",
+                            resourceId=f"disk:{host}:{name}",
+                            title=f"{name} no historical ZFS errors",
+                            outcome="Normal",
+                            severity="Informational",
+                            host=host,
+                            evidence=["Checksum, read and write counters are 0"],
+                            immediateRecovery=True,
+                            persistRequired=False,
+                        )
+                    )
         if kind == "Disk" and row.get("job") != "qnap":
+            disks[(host, name)] = row
             smart = fields.get("smart")
             pending = _num(fields.get("pending")) or 0
             realloc = _num(fields.get("reallocated")) or 0
@@ -752,153 +1429,447 @@ def evaluate(snapshot, policy, forecasts=None, previous=None):
             crc = _num(fields.get("crc")) or 0
             temp = _num(fields.get("hot"))
             hours = _num(fields.get("hours"))
-            if enabled("GH.SMART.HEALTH") and smart == 0:
-                findings.append(
-                    _finding(
-                        ruleId="GH.SMART.HEALTH",
-                        resourceId=f"disk:{host}:{name}",
-                        title=f"{name} SMART health failed",
-                        category="reliability",
-                        severity="P1",
-                        confidence="Confirmed",
-                        state="Active",
-                        host=host,
-                        evidence=["SMART overall health did not pass"],
-                        runbook="RB.SMART.HEALTH",
-                        recovery="SMART overall health passes on a fresh collection.",
-                        queue="Act now",
-                    )
-                )
-            if enabled("GH.SMART.MEDIA") and (pending or realloc or uncorr):
-                findings.append(
-                    _finding(
-                        ruleId="GH.SMART.MEDIA",
-                        resourceId=f"disk:{host}:{name}",
-                        title=f"{name} media error counters present",
-                        category="reliability",
-                        severity="P2",
-                        confidence="High",
-                        state="Active",
-                        host=host,
-                        evidence=[
-                            f"Pending {pending:.0f}",
-                            f"Reallocated {realloc:.0f}",
-                            f"Uncorrectable {uncorr:.0f}",
-                        ],
-                        runbook="RB.SMART.HEALTH",
-                        recovery="Media counters remain stable and SMART health passes.",
-                        queue="Act now",
-                    )
-                )
-            if enabled("GH.SMART.CRC") and crc > 0:
-                findings.append(
-                    _finding(
-                        ruleId="GH.SMART.CRC",
-                        resourceId=f"disk:{host}:{name}",
-                        title=f"{name} SATA CRC errors",
-                        category="reliability",
-                        severity="P3",
-                        confidence="Confirmed",
-                        state="Active",
-                        host=host,
-                        evidence=[
-                            f"UDMA CRC counter {crc:.0f}",
-                            "CRC errors indicate a transport problem, not proven media failure.",
-                        ],
-                        probableCauses=["SATA cable, backplane or connector errors"],
-                        alternatives=["Historical counter that is no longer increasing"],
-                        runbook="RB.SMART.CRC",
-                        recovery="CRC counter remains stable and the operator inspects the path.",
-                        queue="Schedule maintenance",
-                    )
-                )
-            if enabled("GH.SMART.TEMP") and temp is not None and temp >= policy["smart"]["temperatureWarning"]:
-                findings.append(
-                    _finding(
-                        ruleId="GH.SMART.TEMP",
-                        resourceId=f"disk:{host}:{name}",
-                        title=f"{name} temperature {temp:.0f} C",
-                        category="environmental",
-                        severity="P2" if temp >= policy["smart"]["temperatureCritical"] else "P3",
-                        confidence="High",
-                        state="Active",
-                        host=host,
-                        evidence=[f"Disk temperature {temp:.0f} C"],
-                        runbook="RB.DISK.TEMP",
-                        recovery="Temperature falls below the warning threshold.",
-                        queue="Investigate today",
-                    )
-                )
-            if enabled("GH.SMART.AGE") and hours is not None and hours >= policy["smart"]["powerOnHoursAdvisory"]:
-                findings.append(
-                    _finding(
-                        ruleId="GH.SMART.AGE",
-                        resourceId=f"disk:{host}:{name}",
-                        title=f"{name} aging disk",
-                        category="maintenance",
-                        severity="P4",
-                        confidence="High",
-                        state="Active",
-                        host=host,
-                        evidence=[
-                            f"Power-on hours {hours:.0f}",
-                            "Age alone does not mean the disk has failed.",
-                        ],
-                        runbook="RB.SMART.HEALTH",
-                        recovery="Replacement planning is recorded; health remains independently evaluated.",
-                        queue="Schedule maintenance",
-                    )
-                )
-        if kind in ("Mount", "Filesystem") and row.get("job") == "node-exporter":
-            size, free = _num(fields.get("size")), _num(fields.get("available"))
-            if name == "/" or (kind == "Mount" and name and not str(name).startswith("/snap")):
-                if enabled("GH.CAP.FS") and name == "/":
-                    findings.append(
-                        _hold_capacity(
-                            _capacity_finding(
-                                "GH.CAP.FS",
-                                f"filesystem:{host}:{name}",
-                                f"{host} {name}",
-                                host,
-                                "filesystem",
-                                size,
-                                free,
-                                policy,
-                            ),
-                            prior("GH.CAP.FS", f"filesystem:{host}:{name}"),
+            crc_trend = counter_trend(((history.get("crc") or {}).get(f"{host}:{name}") or []))
+            if enabled("GH.SMART.HEALTH"):
+                if smart == 0:
+                    add(
+                        evaluation(
+                            ruleId="GH.SMART.HEALTH",
+                            resourceId=f"disk:{host}:{name}",
+                            title=f"{name} SMART health failed",
+                            category="reliability",
+                            severity="P1",
+                            outcome="Violating",
+                            host=host,
+                            evidence=["SMART overall health did not pass"],
+                            actions=["Confirm backups and follow the replacement procedure."],
+                            runbook="RB.SMART.HEALTH",
+                            recovery="SMART overall health passes on a fresh collection.",
+                            queue="Act now",
+                            persistRequired=False,
                         )
                     )
+                elif smart == 1:
+                    add(
+                        evaluation(
+                            ruleId="GH.SMART.HEALTH",
+                            resourceId=f"disk:{host}:{name}",
+                            title=f"{name} SMART health passed",
+                            outcome="Normal",
+                            severity="Informational",
+                            host=host,
+                            evidence=["SMART overall health passed"],
+                            immediateRecovery=True,
+                            persistRequired=False,
+                        )
+                    )
+            if enabled("GH.SMART.MEDIA"):
+                if pending or realloc or uncorr:
+                    add(
+                        evaluation(
+                            ruleId="GH.SMART.MEDIA",
+                            resourceId=f"disk:{host}:{name}",
+                            title=f"{name} media error counters present",
+                            category="reliability",
+                            severity="P2",
+                            outcome="Violating",
+                            host=host,
+                            evidence=[
+                                f"Pending {pending:.0f}",
+                                f"Reallocated {realloc:.0f}",
+                                f"Uncorrectable {uncorr:.0f}",
+                            ],
+                            actions=["Confirm backups and inspect SMART media counters."],
+                            runbook="RB.SMART.HEALTH",
+                            recovery="Media counters remain stable and SMART health passes.",
+                            queue="Act now",
+                        )
+                    )
+                else:
+                    add(
+                        evaluation(
+                            ruleId="GH.SMART.MEDIA",
+                            resourceId=f"disk:{host}:{name}",
+                            title=f"{name} no media error counters",
+                            outcome="Normal",
+                            severity="Informational",
+                            host=host,
+                            evidence=["Pending, reallocated and uncorrectable counters are 0"],
+                            immediateRecovery=True,
+                            persistRequired=False,
+                        )
+                    )
+            if enabled("GH.SMART.CRC"):
+                if crc > 0:
+                    trend_kind = crc_trend.get("kind") or "unknown"
+                    add(
+                        evaluation(
+                            ruleId="GH.SMART.CRC",
+                            resourceId=f"disk:{host}:{name}",
+                            title=f"{name} SATA CRC errors",
+                            category="reliability",
+                            severity="P2" if trend_kind == "increasing" else "P3",
+                            outcome="Violating",
+                            host=host,
+                            evidence=[
+                                f"UDMA CRC counter {crc:.0f}",
+                                f"CRC trend {trend_kind} from {crc_trend.get('samples', 0)} samples",
+                                "CRC is stored as a gauge; trend uses sample deltas, not Prometheus counter functions.",
+                                "CRC errors indicate a transport problem, not proven media failure.",
+                                "A counter reset is not treated as a successful repair.",
+                            ],
+                            probableCauses=["SATA cable, backplane or connector errors"],
+                            alternatives=["Historical counter that is no longer increasing"],
+                            actions=[
+                                "Inspect the SATA transport path during a maintenance window."
+                            ],
+                            runbook="RB.SMART.CRC",
+                            recovery="CRC counter remains stable and the operator inspects the path.",
+                            completion="Operator records the CRC inspection.",
+                            queue="Schedule maintenance" if trend_kind != "increasing" else "Investigate",
+                            persistRequired=False,
+                            measurements={"crc": crc, "trend": trend_kind},
+                        )
+                    )
+                else:
+                    add(
+                        evaluation(
+                            ruleId="GH.SMART.CRC",
+                            resourceId=f"disk:{host}:{name}",
+                            title=f"{name} no SATA CRC errors",
+                            outcome="Normal",
+                            severity="Informational",
+                            host=host,
+                            evidence=["UDMA CRC counter 0"],
+                            immediateRecovery=True,
+                            persistRequired=False,
+                        )
+                    )
+            if enabled("GH.SMART.TEMP"):
+                if temp is not None and temp >= policy["smart"]["temperatureWarning"]:
+                    add(
+                        evaluation(
+                            ruleId="GH.SMART.TEMP",
+                            resourceId=f"disk:{host}:{name}",
+                            title=f"{name} temperature {temp:.0f} C",
+                            category="environmental",
+                            severity="P2" if temp >= policy["smart"]["temperatureCritical"] else "P3",
+                            outcome="Violating",
+                            host=host,
+                            evidence=[f"Disk temperature {temp:.0f} C"],
+                            actions=["Compare disk temperature with recent collections and chassis airflow."],
+                            runbook="RB.DISK.TEMP",
+                            recovery="Temperature falls below the warning threshold.",
+                            queue="Investigate",
+                        )
+                    )
+                elif temp is not None:
+                    add(
+                        evaluation(
+                            ruleId="GH.SMART.TEMP",
+                            resourceId=f"disk:{host}:{name}",
+                            title=f"{name} temperature {temp:.0f} C",
+                            outcome="Normal",
+                            severity="Informational",
+                            host=host,
+                            evidence=[f"Disk temperature {temp:.0f} C"],
+                            recovery="Temperature falls below the warning threshold.",
+                            persistRequired=False,
+                        )
+                    )
+        if kind in ("Mount", "Filesystem") and row.get("job") == "node-exporter":
+            mounts.append(row)
             if fields.get("readonly") == 1 and enabled("GH.HOST.READONLY"):
-                findings.append(
-                    _finding(
+                add(
+                    evaluation(
                         ruleId="GH.HOST.READONLY",
                         resourceId=f"filesystem:{host}:{name}",
                         title=f"{host} {name} read-only",
                         category="reliability",
                         severity="P2",
-                        confidence="Confirmed",
-                        state="Active",
+                        outcome="Violating",
                         host=host,
                         evidence=["Filesystem readonly flag is 1"],
+                        actions=["Inspect kernel logs and filesystem health."],
                         runbook="RB.FS.READONLY",
                         recovery="Filesystem is writable.",
                         queue="Act now",
+                        persistRequired=False,
                     )
                 )
+
+    # Aging disks aggregated by pool or host.
+    if enabled("GH.SMART.AGE"):
+        grouped = {}
+        for (host, name), row in disks.items():
+            hours = _num((row.get("fields") or {}).get("hours"))
+            if hours is None:
+                continue
+            pool = None
+            member = members.get((host, name))
+            if member:
+                pool = member.get("pool") or member.get("extra")
+            key = (host, pool or host)
+            grouped.setdefault(key, []).append((name, hours, row))
+        for (host, scope), rows in grouped.items():
+            aged = [
+                (name, hours, row)
+                for name, hours, row in rows
+                if hours >= policy["smart"]["powerOnHoursAdvisory"]
+            ]
+            resource = f"pool:{host}:{scope}" if scope != host else f"host:{host}"
+            if aged:
+                hours_list = [hours for _, hours, _ in aged]
+                evidence = [
+                    f"{len(aged)} disks exceed the operator age policy of {policy['smart']['powerOnHoursAdvisory']} hours",
+                    f"Power-on hours min {min(hours_list):.0f} / max {max(hours_list):.0f}",
+                    "Age alone does not mean a disk has failed or will fail imminently.",
+                ]
+                for name, hours, row in aged:
+                    smart = (row.get("fields") or {}).get("smart")
+                    evidence.append(f"{name}: {hours:.0f} h, SMART {'pass' if smart == 1 else smart}")
+                pool_row = pools.get((host, scope))
+                if pool_row:
+                    evidence.append(f"Pool {scope} state {(pool_row.get('fields') or {}).get('state')}")
+                add(
+                    evaluation(
+                        ruleId="GH.SMART.AGE",
+                        resourceId=resource,
+                        title=f"{scope} aging disk maintenance",
+                        category="maintenance",
+                        severity="P4",
+                        outcome="Violating",
+                        host=host,
+                        pool=scope if scope != host else "",
+                        scope="resource-group",
+                        evidence=evidence,
+                        actions=[
+                            "Plan staged replacement using age, redundancy and backup readiness."
+                        ],
+                        completion="Replacement planning is recorded; health remains independently evaluated.",
+                        recovery="Replacement planning is recorded; health remains independently evaluated.",
+                        runbook="RB.SMART.AGE",
+                        queue="Schedule maintenance",
+                        persistRequired=False,
+                        recoveryMode="manual",
+                        why="Aging disks increase maintenance planning need without proving current failure.",
+                    )
+                )
+            else:
+                add(
+                    evaluation(
+                        ruleId="GH.SMART.AGE",
+                        resourceId=resource,
+                        title=f"{scope} disks within age policy",
+                        outcome="Normal",
+                        severity="Informational",
+                        host=host,
+                        evidence=["No disk exceeds the operator age policy."],
+                        immediateRecovery=True,
+                        persistRequired=False,
+                    )
+                )
+            for ident, row in previous.items():
+                if ident.startswith("GH.SMART.AGE:disk:"):
+                    add(
+                        evaluation(
+                            ruleId="GH.SMART.AGE",
+                            resourceId=row.get("resourceId"),
+                            title="Superseded per-disk aging identity",
+                            outcome="Not applicable",
+                            severity="Informational",
+                            evidence=["Aging disks are now grouped at pool or host scope."],
+                            persistRequired=False,
+                        )
+                    )
+
+    # Correlate checksum and CRC on the same disk identity.
+    if enabled("GH.DISK.MAINT"):
+        for (host, name), disk in disks.items():
+            crc = _num((disk.get("fields") or {}).get("crc")) or 0
+            member = members.get((host, name))
+            checksum = _num(((member or {}).get("fields") or {}).get("checksum")) or 0
+            pool = (member or {}).get("pool") or (member or {}).get("extra") or ""
+            crc_trend = counter_trend(((history.get("crc") or {}).get(f"{host}:{name}") or []))
+            checksum_trend = counter_trend(
+                ((history.get("checksum") or {}).get(f"{host}:{name}") or [])
+            )
+            if crc > 0 and checksum > 0:
+                add(
+                    evaluation(
+                        ruleId="GH.DISK.MAINT",
+                        resourceId=f"disk:{host}:{name}",
+                        title=f"{name} related checksum and CRC evidence",
+                        category="maintenance",
+                        severity="P3",
+                        outcome="Violating",
+                        host=host,
+                        pool=pool,
+                        disk=name,
+                        evidence=[
+                            f"ZFS checksum counter {checksum:.0f}",
+                            f"Checksum trend {checksum_trend.get('kind') or 'unknown'} from {checksum_trend.get('samples', 0)} samples",
+                            f"UDMA CRC counter {crc:.0f}",
+                            f"CRC trend {crc_trend.get('kind') or 'unknown'} from {crc_trend.get('samples', 0)} samples",
+                            "CRC is stored as a gauge; trend uses sample deltas, not Prometheus counter functions.",
+                            "Both counters refer to the same disk identity.",
+                            "This does not establish that SATA transport errors caused the checksum errors.",
+                            "A counter reset is not treated as a successful repair.",
+                        ],
+                        related=["GH.ZFS.ERROR.HIST", "GH.SMART.CRC"],
+                        actions=[
+                            "Verify backup readiness, inspect both trends, and identify the physical disk."
+                        ],
+                        completion="Operator records the inspection and confirms both counters remain stable.",
+                        recovery="Operator records the inspection and confirms both counters remain stable.",
+                        runbook="RB.DISK.MAINT",
+                        queue="Schedule maintenance",
+                        persistRequired=False,
+                        recoveryMode="manual",
+                    )
+                )
+            else:
+                add(
+                    evaluation(
+                        ruleId="GH.DISK.MAINT",
+                        resourceId=f"disk:{host}:{name}",
+                        title=f"{name} no combined checksum and CRC finding",
+                        outcome="Normal",
+                        severity="Informational",
+                        host=host,
+                        evidence=["Checksum and CRC are not both present."],
+                        immediateRecovery=True,
+                        persistRequired=False,
+                    )
+                )
+
+    # Filesystem capacity, including non-root mounts, with overlap suppression.
+    if enabled("GH.CAP.FS"):
+        seen_fs = []
+        pool_caps = []
+        for (host, name), row in pools.items():
+            fields = row.get("fields") or {}
+            pool_caps.append((host, _num(fields.get("size")), _num(fields.get("free")), f"pool {name}"))
+        for row in volumes:
+            fields = row.get("fields") or {}
+            pool_caps.append(
+                (row.get("host"), _num(fields.get("size")), _num(fields.get("free")), f"volume {row.get('name')}")
+            )
+        classified = []
+        for row in mounts:
+            klass = classify_filesystem(row.get("name"), row.get("extra"))
+            if klass in ("temporary", "virtual", "system"):
+                continue
+            classified.append((row, klass))
+        classified.sort(key=lambda item: (0 if item[1] == "local-root" else 1, item[0].get("name") or ""))
+        for row, klass in classified:
+            host, name = row.get("host"), row.get("name")
+            fields = row.get("fields") or {}
+            size, free = _num(fields.get("size")), _num(fields.get("available"))
+            overlap = None
+            extra_text = str(row.get("extra") or "")
+            for (pool_host, pool_name), _pool in pools.items():
+                if pool_host == host and pool_name and (
+                    pool_name == str(name).strip("/")
+                    or pool_name in extra_text
+                    or pool_name in str(name)
+                ):
+                    overlap = f"pool {pool_name}"
+                    break
+            if overlap is None:
+                for other_host, other_size, other_free, label in pool_caps:
+                    if other_host == host and _near(size, other_size) and _near(free, other_free):
+                        overlap = label
+                        break
+            duplicate = None
+            for prev_host, prev_name, prev_size, prev_free in seen_fs:
+                if prev_host == host and _near(size, prev_size) and _near(free, prev_free):
+                    duplicate = prev_name
+                    break
+            resource = f"filesystem:{host}:{name}"
+            if overlap and klass != "local-root":
+                add(
+                    evaluation(
+                        ruleId="GH.CAP.FS",
+                        resourceId=resource,
+                        title=f"{host} {name} overlaps {overlap}",
+                        outcome="Not applicable",
+                        severity="Informational",
+                        host=host,
+                        evidence=[
+                            f"Filesystem class {klass}",
+                            f"Capacity matches {overlap} on the same host; the representations are not summed.",
+                        ],
+                        persistRequired=False,
+                    )
+                )
+                continue
+            if duplicate:
+                add(
+                    evaluation(
+                        ruleId="GH.CAP.FS",
+                        resourceId=resource,
+                        title=f"{host} {name} duplicates {duplicate}",
+                        outcome="Not applicable",
+                        severity="Informational",
+                        host=host,
+                        evidence=[
+                            f"Same host, size and available bytes as {duplicate}.",
+                            "Overlapping representations are not evaluated twice.",
+                        ],
+                        persistRequired=False,
+                    )
+                )
+                continue
+            extra = [f"Filesystem class {klass}", f"Type {row.get('extra') or 'unknown'}"]
+            possible = []
+            for other_host, other_size, other_free, label in pool_caps:
+                if other_host != host and (
+                    _near(free, other_free, 0.001)
+                    or (_near(size, other_size, 0.05) and _near(free, other_free, 0.02))
+                ):
+                    possible.append(f"{other_host} {label}")
+            if possible:
+                extra.append(
+                    "Possible shared storage with "
+                    + ", ".join(possible)
+                    + "; relationship is not configured, so findings stay independent and are not summed."
+                )
+            finding = _capacity_eval(
+                "GH.CAP.FS",
+                resource,
+                f"{host} {name}",
+                host,
+                "filesystem",
+                size,
+                free,
+                policy,
+                extra=extra,
+                now=now,
+            )
+            finding["filesystemClass"] = klass
+            finding["provenance"] = f"{klass} measurement on {host}"
+            if klass in ("cifs", "nfs"):
+                finding.setdefault("limitations", []).append(
+                    "A network mount measurement does not establish remote RAID health."
+                )
+            attach_forecast(finding, forecasts, f"filesystem:{host}:{name}")
+            add(_hold_capacity(finding, prior("GH.CAP.FS", resource)))
+            seen_fs.append((host, name, size, free))
+
     nas = roles.get("nas")
     nas_target = targets.get((nas, "qnap"))
     if enabled("GH.QNAP.COVERAGE") and nas_target and nas_target.get("state") == "up":
         missing = [name for name, present in qnap_health.items() if not present]
         if missing:
-            findings.append(
-                _finding(
+            add(
+                evaluation(
                     ruleId="GH.QNAP.COVERAGE",
                     resourceId=f"appliance:{nas}",
                     title=f"{nas} RAID and disk telemetry unavailable",
                     category="coverage",
                     severity="P4",
-                    confidence="Confirmed",
-                    state="Active",
+                    outcome="Violating",
                     host=nas,
                     evidence=[
                         "SNMP scrape is up",
@@ -908,75 +1879,285 @@ def evaluate(snapshot, policy, forecasts=None, previous=None):
                     actions=["Inspect the appliance MIB and SNMP helper output."],
                     runbook="RB.QNAP.COVERAGE",
                     recovery="Pool, RAID and disk tables return measurements.",
-                    queue="Improve monitoring coverage",
+                    queue="Improve monitoring",
+                    persistRequired=False,
+                )
+            )
+        else:
+            add(
+                evaluation(
+                    ruleId="GH.QNAP.COVERAGE",
+                    resourceId=f"appliance:{nas}",
+                    title=f"{nas} RAID and disk telemetry present",
+                    outcome="Normal",
+                    severity="Informational",
+                    host=nas,
+                    evidence=["Pool, RAID and disk tables returned measurements."],
+                    immediateRecovery=True,
+                    persistRequired=False,
                 )
             )
 
     storage = roles.get("storage")
     writer = _num((stats.get("storage") or {}).get("storageAt"))
     kiosk = _num((stats.get("storage") or {}).get("kioskAt"))
-    if enabled("GH.MON.WRITER") and writer and kiosk and now - writer > policy["freshness"]["collectorSeconds"] and now - kiosk <= policy["freshness"]["collectorSeconds"]:
-        findings.append(
-            _finding(
-                ruleId="GH.MON.WRITER",
-                resourceId=f"collector:{storage}:storage-writer",
-                title=f"{storage} legacy storage writer stale",
-                category="monitoring",
-                severity="P4",
-                confidence="Confirmed",
-                state="Active",
-                host=storage,
-                evidence=[
-                    f"Legacy writer age {now - writer:.0f}s",
-                    f"Dedicated ZFS collector age {now - kiosk:.0f}s",
-                    "The dedicated collector remains the freshness source for pool measurements.",
-                ],
-                runbook="RB.STORAGE.COLLECTOR",
-                recovery="Legacy writer timestamp advances or the writer is retired from policy.",
-                queue="Improve monitoring coverage",
-            )
+    smart = _num((stats.get("storage") or {}).get("kioskSmartAt"))
+    if enabled("GH.MON.WRITER"):
+        replacement_fresh = (
+            kiosk
+            and smart
+            and now - kiosk <= policy["freshness"]["collectorSeconds"]
+            and now - smart <= policy["freshness"]["collectorSeconds"]
         )
-
-    home = stats.get("home") or {}
-    available = _num(home.get("available"))
-    entities = _num(home.get("entities"))
-    ha = targets.get((roles.get("automation"), "homeassistant"))
-    if enabled("GH.IOT.ENTITY") and ha and ha.get("state") == "up" and available is not None and entities:
-        missing = entities - available
-        if missing > 0:
-            findings.append(
-                _finding(
-                    ruleId="GH.IOT.ENTITY",
-                    resourceId=f"service:{roles.get('automation')}:homeassistant",
-                    title="Home Assistant entities unavailable",
-                    category="availability",
+        writer_stale = writer and now - writer > policy["freshness"]["collectorSeconds"]
+        if writer_stale and replacement_fresh:
+            add(
+                evaluation(
+                    ruleId="GH.MON.WRITER",
+                    resourceId=f"collector:{storage}:storage-writer",
+                    title=f"{storage} legacy storage writer ready for retirement review",
+                    category="monitoring",
+                    severity="P4",
+                    outcome="Violating",
+                    host=storage,
+                    evidence=[
+                        f"Legacy writer age {now - writer:.0f}s",
+                        f"Dedicated ZFS collector age {now - kiosk:.0f}s",
+                        f"Dedicated SMART collector age {now - smart:.0f}s",
+                        "Replacement collectors currently supply pool, member and SMART measurements.",
+                        "This is configuration cleanup, not a loss of storage observability.",
+                    ],
+                    actions=[
+                        "Verify replacement coverage, document rollback, and retire the legacy writer only after operator review."
+                    ],
+                    completion="Operator records retirement or the legacy writer timestamp advances.",
+                    recovery="Replacement collectors remain fresh.",
+                    runbook="RB.STORAGE.WRITER",
+                    queue="Improve monitoring",
+                    persistRequired=False,
+                    recoveryMode="manual",
+                )
+            )
+        elif writer_stale:
+            add(
+                evaluation(
+                    ruleId="GH.MON.WRITER",
+                    resourceId=f"collector:{storage}:storage-writer",
+                    title=f"{storage} legacy storage writer stale",
+                    category="monitoring",
                     severity="P3",
-                    confidence="High",
-                    state="Active",
-                    host=roles.get("automation"),
-                    evidence=[f"{available:.0f} available of {entities:.0f} entities"],
-                    runbook="RB.SERVICE.UNAVAILABLE",
-                    recovery="Unavailable entity count returns to zero.",
-                    queue="Investigate today",
+                    outcome="Violating",
+                    host=storage,
+                    evidence=[
+                        f"Legacy writer age {now - writer:.0f}s",
+                        "Replacement collector coverage is incomplete.",
+                    ],
+                    actions=["Restore replacement collector coverage before retiring the legacy writer."],
+                    runbook="RB.STORAGE.COLLECTOR",
+                    recovery="Collector completion timestamp advances.",
+                    queue="Investigate",
+                )
+            )
+        elif writer:
+            add(
+                evaluation(
+                    ruleId="GH.MON.WRITER",
+                    resourceId=f"collector:{storage}:storage-writer",
+                    title=f"{storage} storage writer current",
+                    outcome="Normal",
+                    severity="Informational",
+                    host=storage,
+                    evidence=["Legacy writer timestamp is fresh."],
+                    immediateRecovery=True,
+                    persistRequired=False,
                 )
             )
 
+    home = stats.get("home") or {}
+    entities = snapshot.get("haEntities") or []
+    ha = targets.get((roles.get("automation"), "homeassistant"))
+    if enabled("GH.IOT.ENTITY") and ha:
+        if ha.get("state") != "up":
+            add(
+                evaluation(
+                    ruleId="GH.IOT.ENTITY",
+                    resourceId=f"service:{roles.get('automation')}:homeassistant",
+                    title="Home Assistant monitoring path unavailable",
+                    outcome="Stale",
+                    severity="P3",
+                    host=roles.get("automation"),
+                    evidence=["Home Assistant scrape is not up."],
+                    actions=["Inspect the Home Assistant monitoring path."],
+                    recovery="Home Assistant scrape returns to up.",
+                    runbook="RB.MONITOR.TARGET",
+                    queue="Investigate",
+                )
+            )
+        elif not entities:
+            available = _num(home.get("available"))
+            total = _num(home.get("entities"))
+            add(
+                evaluation(
+                    ruleId="GH.IOT.ENTITY",
+                    resourceId=f"service:{roles.get('automation')}:homeassistant",
+                    title="Home Assistant entity identities unavailable",
+                    outcome="Indeterminate",
+                    severity="P4",
+                    host=roles.get("automation"),
+                    evidence=[
+                        f"Aggregate availability {available} of {total}"
+                        if available is not None and total
+                        else "Entity-level measurements are missing.",
+                        "Unavailable entities are not treated as an application outage without identities.",
+                    ],
+                    actions=["Collect entity identity, domain and availability before classifying impact."],
+                    recovery="Entity-level Home Assistant measurements return.",
+                    runbook="RB.HA.BACKUP",
+                    queue="Improve monitoring",
+                )
+            )
+        else:
+            unavailable = [row for row in entities if _num(row.get("available")) == 0]
+            backup_missing = [
+                row
+                for row in unavailable
+                if any(
+                    marker in str(row.get("entity") or "").lower()
+                    or marker in str(row.get("friendlyName") or "").lower()
+                    for marker in BACKUP_ENTITY_MARKERS
+                )
+            ]
+            manager = next(
+                (
+                    row
+                    for row in entities
+                    if "backup_manager" in str(row.get("entity") or "")
+                ),
+                None,
+            )
+            optional = [
+                row
+                for row in unavailable
+                if row not in backup_missing
+            ]
+            add(
+                evaluation(
+                    ruleId="GH.IOT.ENTITY",
+                    resourceId=f"service:{roles.get('automation')}:homeassistant",
+                    title="Home Assistant service scrape healthy",
+                    outcome="Normal",
+                    severity="Informational",
+                    host=roles.get("automation"),
+                    evidence=[
+                        f"{len(entities) - len(unavailable)} available of {len(entities)} entities",
+                        "Unavailable entities are classified separately from service health.",
+                    ],
+                    immediateRecovery=True,
+                    persistRequired=False,
+                )
+            )
+            if enabled("GH.IOT.BACKUP"):
+                if backup_missing:
+                    evidence = [
+                        f"Unavailable backup sensors: {', '.join(row.get('entity') or '?' for row in backup_missing)}",
+                        "Home Assistant scrape is up.",
+                    ]
+                    if manager:
+                        evidence.append(
+                            f"Backup manager entity available={manager.get('available')}"
+                        )
+                        if manager.get("updatedAt"):
+                            evidence.append(
+                                f"Backup manager last update age {now - manager['updatedAt']:.0f}s"
+                            )
+                    for row in backup_missing:
+                        if row.get("updatedAt"):
+                            evidence.append(
+                                f"{row.get('entity')} last update age {now - row['updatedAt']:.0f}s"
+                            )
+                    evidence.append(
+                        "Unavailable backup sensors do not by themselves prove backup failure."
+                    )
+                    add(
+                        evaluation(
+                            ruleId="GH.IOT.BACKUP",
+                            resourceId=f"service:{roles.get('automation')}:backup",
+                            title="Home Assistant backup evidence unavailable",
+                            category="protection",
+                            severity="P3",
+                            outcome="Violating",
+                            host=roles.get("automation"),
+                            evidence=evidence,
+                            actions=[
+                                "Inspect the Home Assistant backup integration and confirm whether backups are configured."
+                            ],
+                            diagnostics=[
+                                "Open the backup manager entity and integration status.",
+                                "Compare last successful backup evidence with the unavailable sensors.",
+                            ],
+                            recovery="Backup evidence sensors become available or the operator records that automatic backups are not configured.",
+                            completion="Operator records backup configuration and evidence status.",
+                            runbook="RB.HA.BACKUP",
+                            queue="Investigate",
+                            persistRequired=False,
+                            limitations=[
+                                "The backup manager state value is not exported as a numeric metric.",
+                                "Missing backup evidence is not a confirmed backup failure.",
+                            ],
+                            why="Without backup evidence, recovery readiness for Home Assistant cannot be confirmed.",
+                        )
+                    )
+                else:
+                    add(
+                        evaluation(
+                            ruleId="GH.IOT.BACKUP",
+                            resourceId=f"service:{roles.get('automation')}:backup",
+                            title="Home Assistant backup evidence available",
+                            outcome="Normal",
+                            severity="Informational",
+                            host=roles.get("automation"),
+                            evidence=["Backup sensors are available or not present."],
+                            immediateRecovery=True,
+                            persistRequired=False,
+                        )
+                    )
+            if optional:
+                add(
+                    evaluation(
+                        ruleId="GH.IOT.OPTIONAL",
+                        resourceId=f"service:{roles.get('automation')}:optional",
+                        title="Optional Home Assistant entities unavailable",
+                        category="coverage",
+                        severity="Informational",
+                        outcome="Violating",
+                        host=roles.get("automation"),
+                        evidence=[
+                            f"Optional unavailable entities: {', '.join(row.get('entity') or '?' for row in optional)}"
+                        ],
+                        actions=["Review whether these entities are expected to be available."],
+                        recovery="Optional entities become available or are excluded by policy.",
+                        queue="Informational",
+                        persistRequired=False,
+                    )
+                )
+
     ai = roles.get("ai")
     if enabled("GH.AI.COVERAGE") and ai:
-        findings.append(
-            _finding(
+        add(
+            evaluation(
                 ruleId="GH.AI.COVERAGE",
                 resourceId=f"service:{ai}:inference",
                 title=f"{ai} inference telemetry unavailable",
                 category="coverage",
                 severity="P4",
-                confidence="Confirmed",
-                state="Active",
+                outcome="Violating",
                 host=ai,
                 evidence=["Only host metrics are collected for the AI role."],
+                actions=["Add inference service metrics if that coverage is required."],
                 runbook="RB.MONITOR.COVERAGE",
                 recovery="Inference service metrics are collected.",
-                queue="Improve monitoring coverage",
+                queue="Improve monitoring",
+                persistRequired=False,
             )
         )
 

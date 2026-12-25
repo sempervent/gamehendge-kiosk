@@ -111,3 +111,7 @@ QNAP vendor volume capacity is converted to bytes when the appliance reports 102
 ## Release 0.6.0
 
 The console opens on Operations. Deterministic rules evaluate the existing snapshot, persist incidents locally and present evidence, recommended actions and recovery criteria. Missing telemetry stays unknown. Forecasts are withheld when history is insufficient. The kiosk does not execute remediation. See [operational intelligence](docs/intelligence.md).
+
+## Release 0.6.1
+
+Incident recovery now requires fresh normal evidence. Coverage findings keep host scope. CPU temperature uses classified sensors. Non-root and CIFS capacity is evaluated. Forecast identities are validated. See [operational intelligence](docs/intelligence.md).

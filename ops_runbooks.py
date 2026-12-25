@@ -21,6 +21,9 @@ REQUIRED = (
     "sideEffects",
     "rollback",
     "escalation",
+    "interpretation",
+    "backups",
+    "maintenance",
 )
 
 

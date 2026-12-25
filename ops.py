@@ -6,6 +6,7 @@ import time
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
+import ops_eval
 import ops_forecast
 import ops_incidents
 import ops_policy
@@ -14,15 +15,19 @@ import ops_rules
 import ops_runbooks
 from telemetry import PROM
 
-CACHE = {"forecastAt": 0, "forecasts": {}}
+CACHE = {"forecastAt": 0, "forecasts": {}, "historyAt": 0, "history": {}}
 SEVERITY_RANK = {"P1": 0, "P2": 1, "P3": 2, "P4": 3, "Informational": 4}
 QUEUE_RANK = {
     "Act now": 0,
+    "Investigate": 1,
     "Investigate today": 1,
     "Schedule maintenance": 2,
-    "Monitor": 3,
-    "Improve monitoring coverage": 4,
+    "Improve monitoring": 3,
+    "Improve monitoring coverage": 3,
+    "Informational": 4,
+    "Monitor": 4,
 }
+ACTIVE = ("Pending", "Active", "Recovering", "Unknown")
 
 
 def _range(expr, hours, step):
@@ -41,6 +46,10 @@ def _range(expr, hours, step):
     return result["data"]["result"]
 
 
+def _series_samples(series):
+    return [(float(ts), float(val)) for ts, val in series.get("values") or []]
+
+
 def forecasts(snapshot, policy):
     now = time.time()
     if now - CACHE["forecastAt"] < 600 and CACHE["forecasts"]:
@@ -49,26 +58,62 @@ def forecasts(snapshot, policy):
     min_samples = policy["freshness"]["forecastMinSamples"]
     min_hours = policy["freshness"]["forecastMinHours"]
     try:
-        for series in _range("gamehendge_qnap_volume_size_bytes - gamehendge_qnap_volume_free_bytes", 30 * 24, "1h"):
+        for series in _range(
+            "gamehendge_qnap_volume_size_bytes - gamehendge_qnap_volume_free_bytes",
+            30 * 24,
+            "1h",
+        ):
             metric = series.get("metric") or {}
             host = metric.get("host")
             name = metric.get("qnapVolumeName")
-            samples = [(float(ts), float(val)) for ts, val in series.get("values") or []]
-            # Vendor units may be 1024-byte blocks; trend direction is still valid.
-            trend = ops_forecast.linear_trend(samples, min_samples, min_hours)
-            found[f"volume:{host}:{name}"] = trend
+            key = f"volume:{host}:{name}"
+            if not ops_eval.valid_forecast_key(key):
+                continue
+            found[key] = ops_forecast.linear_trend(
+                _series_samples(series), min_samples, min_hours
+            )
         for series in _range(
-            'node_filesystem_size_bytes{mountpoint="/"} - node_filesystem_avail_bytes{mountpoint="/"}',
+            "gamehendge_kiosk_pool_size_bytes - gamehendge_kiosk_pool_free_bytes",
             7 * 24,
             "30m",
         ):
             metric = series.get("metric") or {}
             host = metric.get("host")
-            samples = [(float(ts), float(val)) for ts, val in series.get("values") or []]
-            found[f"filesystem:{host}:/"] = ops_forecast.linear_trend(
-                samples, min_samples, min_hours
+            name = metric.get("pool") or metric.get("zpool")
+            key = f"pool:{host}:{name}"
+            if not ops_eval.valid_forecast_key(key):
+                continue
+            found[key] = ops_forecast.linear_trend(
+                _series_samples(series), min_samples, min_hours
+            )
+        for series in _range(
+            "node_filesystem_size_bytes - node_filesystem_avail_bytes",
+            7 * 24,
+            "30m",
+        ):
+            metric = series.get("metric") or {}
+            host = metric.get("host")
+            mount = metric.get("mountpoint")
+            fstype = metric.get("fstype")
+            if ops_eval.classify_filesystem(mount, fstype) in (
+                "temporary",
+                "virtual",
+                "system",
+            ):
+                continue
+            key = f"filesystem:{host}:{mount}"
+            if not ops_eval.valid_forecast_key(key):
+                continue
+            found[key] = ops_forecast.linear_trend(
+                _series_samples(series), min_samples, min_hours
             )
         CACHE.update(forecastAt=now, forecasts=found)
+        # Drop invalid identities if a query ever emitted them.
+        CACHE["forecasts"] = {
+            key: value
+            for key, value in CACHE["forecasts"].items()
+            if key == "error" or ops_eval.valid_forecast_key(key)
+        }
     except Exception as error:
         logging.warning("forecast unavailable: %s", error)
         if not CACHE["forecasts"]:
@@ -78,83 +123,148 @@ def forecasts(snapshot, policy):
     return CACHE["forecasts"]
 
 
-def collapse_coverage(findings):
-    grouped = {}
-    kept = []
-    for finding in findings:
-        if finding.get("ruleId") in ("GH.SEC.SSH", "GH.BKP.EVIDENCE") and finding.get("queue") == "Improve monitoring coverage":
-            grouped.setdefault(finding["ruleId"], []).append(finding)
-        else:
-            kept.append(finding)
-    titles = {
-        "GH.SEC.SSH": "SSH evidence unavailable",
-        "GH.BKP.EVIDENCE": "Backup evidence missing",
+def _thermal_summary(samples, warning):
+    rows = [(ts, val) for ts, val in samples if ops_eval.valid_temperature(val)]
+    if not rows:
+        return {}
+    peak = max(val for _, val in rows)
+    above = [val for _, val in rows if val >= warning]
+    excursions = 0
+    active = False
+    for _, val in rows:
+        if val >= warning and not active:
+            excursions += 1
+            active = True
+        elif val < warning:
+            active = False
+    step = (rows[-1][0] - rows[0][0]) / max(len(rows) - 1, 1)
+    return {
+        "peak": peak,
+        "latest": rows[-1][1],
+        "samples": len(rows),
+        "minutesAbove": len(above) * step / 60,
+        "excursions": excursions,
+        "hours": (rows[-1][0] - rows[0][0]) / 3600,
     }
-    for rule, rows in grouped.items():
-        hosts = sorted({row.get("host") for row in rows if row.get("host")})
-        sample = dict(rows[0])
-        sample["resourceId"] = f"coverage:{rule}"
-        sample["title"] = titles[rule]
-        sample["evidence"] = [f"Hosts without current evidence: {', '.join(hosts)}"] + list(
-            sample.get("evidence") or []
-        )
-        kept.append(sample)
-    return kept
+
+
+def history(snapshot, policy):
+    if snapshot.get("history") is not None:
+        return snapshot.get("history") or {}
+    now = time.time()
+    if now - CACHE["historyAt"] < 300 and CACHE["history"]:
+        return CACHE["history"]
+    found = {"thermal": {}, "crc": {}, "checksum": {}}
+    warning = policy["compute"]["temperatureWarning"]
+    try:
+        for series in _range(
+            'node_hwmon_temp_celsius{chip=~".*coretemp.*",sensor="temp1"}',
+            6,
+            "60",
+        ):
+            host = (series.get("metric") or {}).get("host")
+            if host:
+                found["thermal"][host] = _thermal_summary(_series_samples(series), warning)
+        for series in _range("gamehendge_kiosk_smart_udma_crc_errors", 7 * 24, "1h"):
+            metric = series.get("metric") or {}
+            host = metric.get("host")
+            disk = metric.get("disk") or metric.get("device")
+            if host and disk:
+                found["crc"][f"{host}:{disk}"] = _series_samples(series)
+        for series in _range("gamehendge_kiosk_device_checksum_errors", 7 * 24, "1h"):
+            metric = series.get("metric") or {}
+            host = metric.get("host")
+            disk = metric.get("device") or metric.get("disk") or metric.get("vdev")
+            if host and disk:
+                found["checksum"][f"{host}:{disk}"] = _series_samples(series)
+        CACHE.update(historyAt=now, history=found)
+    except Exception as error:
+        logging.warning("history unavailable: %s", error)
+        if not CACHE["history"]:
+            CACHE["history"] = found
+    return CACHE["history"]
 
 
 def attach_runbooks(findings):
     books = {book["id"]: book for book in ops_runbooks.load_library()}
     for finding in findings:
         book = books.get(finding.get("runbook"))
-        if not book:
-            continue
         resource = finding.get("resourceId") or ""
         identities = {
             "host": finding.get("host") or "",
             "pool": finding.get("pool")
             or (resource.split(":")[2] if resource.startswith("pool:") else ""),
-            "disk": resource.split(":")[2] if resource.startswith("disk:") else "",
+            "disk": finding.get("disk")
+            or (resource.split(":")[2] if resource.startswith("disk:") else ""),
         }
-        try:
-            finding["commands"] = ops_runbooks.render_commands(book.get("diagnostics") or [], identities)
-        except ValueError:
-            finding["commands"] = [
-                {"command": command, "rendered": None, "note": "Unsafe identifier omitted."}
-                for command in book.get("diagnostics") or []
-            ]
-        finding["runbookTitle"] = book["title"]
-        finding["recovery"] = finding.get("recovery") or book.get("verification")
+        if book:
+            try:
+                finding["commands"] = ops_runbooks.render_commands(
+                    book.get("diagnostics") or [], identities
+                )
+            except ValueError:
+                finding["commands"] = [
+                    {
+                        "command": command,
+                        "rendered": None,
+                        "note": "Unsafe identifier omitted.",
+                    }
+                    for command in book.get("diagnostics") or []
+                ]
+            finding["runbookTitle"] = book["title"]
+            finding["recovery"] = finding.get("recovery") or book.get("verification")
+            if not finding.get("diagnostics"):
+                finding["diagnostics"] = list(book.get("diagnostics") or [])
+        ops_eval.fill_actions(finding, list(books.values()))
     return findings
 
 
 def prioritize(incidents):
-    active = [
-        row
-        for row in incidents
-        if row.get("state") in ("Pending", "Active", "Recovering", "Unknown")
-    ]
-    active.sort(
+    active = [row for row in incidents if row.get("state") in ACTIVE]
+    primary = {
+        row.get("resourceId")
+        for row in active
+        if row.get("ruleId") == "GH.DISK.MAINT"
+    }
+    visible = []
+    for row in active:
+        if row.get("severity") == "Informational" or row.get("queue") == "Informational":
+            continue
+        if (
+            row.get("ruleId") in ("GH.ZFS.ERROR.HIST", "GH.SMART.CRC")
+            and row.get("resourceId") in primary
+        ):
+            continue
+        visible.append(row)
+    visible.sort(
         key=lambda row: (
             QUEUE_RANK.get(row.get("queue"), 9),
             SEVERITY_RANK.get(row.get("severity"), 9),
             row.get("firstObserved") or 0,
         )
     )
-    return active
+    return visible
 
 
 def summarize(incidents, findings, resources, events, engine):
     active = prioritize(incidents)
+    unique = {row["id"]: row for row in active}
+    rows = list(unique.values())
     counts = {
-        "critical": sum(1 for row in active if row.get("severity") == "P1"),
-        "urgent": sum(1 for row in active if row.get("severity") == "P2"),
-        "investigate": sum(1 for row in active if row.get("severity") == "P3"),
-        "maintenance": sum(1 for row in active if row.get("queue") == "Schedule maintenance"),
-        "coverage": sum(1 for row in active if row.get("queue") == "Improve monitoring coverage"),
+        "critical": sum(1 for row in rows if row.get("severity") == "P1"),
+        "urgent": sum(1 for row in rows if row.get("severity") == "P2"),
+        "actNow": sum(1 for row in rows if row.get("queue") == "Act now"),
+        "investigate": sum(1 for row in rows if row.get("queue") == "Investigate"),
+        "maintenance": sum(1 for row in rows if row.get("queue") == "Schedule maintenance"),
+        "coverage": sum(1 for row in rows if row.get("queue") == "Improve monitoring"),
+        "recovering": sum(1 for row in rows if row.get("state") == "Recovering"),
+        "unknown": sum(1 for row in rows if row.get("state") == "Unknown"),
+        "active": sum(1 for row in rows if row.get("state") in ("Pending", "Active")),
+        "total": len(rows),
     }
-    if counts["critical"] or counts["urgent"]:
+    if counts["critical"] or counts["actNow"] or counts["urgent"]:
         assessment = "Action required"
-    elif counts["investigate"]:
+    elif counts["investigate"] or counts["unknown"]:
         assessment = "Investigation required"
     elif counts["coverage"] or counts["maintenance"]:
         assessment = "Observed operation with limitations"
@@ -165,7 +275,8 @@ def summarize(incidents, findings, resources, events, engine):
         "engine": engine,
         "assessment": assessment,
         "counts": counts,
-        "queue": active[:20],
+        "queue": rows[:20],
+        "queueTotal": len(rows),
         "incidents": incidents,
         "resources": resources,
         "events": events,
@@ -174,6 +285,7 @@ def summarize(incidents, findings, resources, events, engine):
             "RAID health is unknown unless vendor RAID tables report.",
             "Forecasts are withheld when history is insufficient.",
             "Missing telemetry is not treated as healthy.",
+            "Absence of a finding is not evidence of recovery.",
         ],
     }
 
@@ -184,32 +296,53 @@ def evaluate(snapshot, persist=True, db=None):
     try:
         policy = ops_policy.load()
         forecast = forecasts(snapshot, policy)
+        hist = snapshot.get("history") or history(snapshot, policy)
+        snapshot = {**snapshot, "history": hist}
         previous = {}
         if persist:
             conn = ops_incidents.connect(db)
             previous = {row["id"]: row for row in ops_incidents.load_all(conn)}
             conn.close()
         findings = ops_rules.evaluate(snapshot, policy, forecast, previous)
-        findings = collapse_coverage(findings)
         findings = attach_runbooks(findings)
         resources = ops_resources.inventory(snapshot, policy)
         if persist:
             incidents, events = ops_incidents.reconcile(
-                findings, snapshot.get("at") or started, db, policy["retentionDays"]
+                findings,
+                snapshot.get("at") or started,
+                db,
+                policy["retentionDays"],
+                policy.get("lifecycle") or {},
             )
         else:
             incidents, events = findings, []
         engine["durationMs"] = round((time.time() - started) * 1000, 1)
         engine["findingCount"] = len(findings)
+        engine["evaluationCount"] = len(findings)
         return summarize(incidents, findings, resources, events, engine)
     except Exception as error:
         logging.warning("operations engine failed: %s", error)
-        engine.update(state="failed", error=str(error), durationMs=round((time.time() - started) * 1000, 1))
+        engine.update(
+            state="failed",
+            error=str(error),
+            durationMs=round((time.time() - started) * 1000, 1),
+        )
         return {
             "schema": "gamehendge.operations.v1",
             "engine": engine,
             "assessment": "Intelligence evaluation failed",
-            "counts": {"critical": 0, "urgent": 0, "investigate": 0, "maintenance": 0, "coverage": 0},
+            "counts": {
+                "critical": 0,
+                "urgent": 0,
+                "investigate": 0,
+                "maintenance": 0,
+                "coverage": 0,
+                "actNow": 0,
+                "recovering": 0,
+                "unknown": 0,
+                "active": 0,
+                "total": 0,
+            },
             "queue": [],
             "incidents": [],
             "resources": [],

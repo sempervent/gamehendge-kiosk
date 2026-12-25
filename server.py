@@ -64,7 +64,7 @@ def coverage(response: Response):
     rows = [
         row
         for row in operations().get("queue") or []
-        if row.get("queue") == "Improve monitoring coverage"
+        if row.get("queue") in ("Improve monitoring", "Improve monitoring coverage")
     ]
     return {"schema": "gamehendge.coverage.v1", "items": rows}
 

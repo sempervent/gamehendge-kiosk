@@ -38,7 +38,7 @@ def payload(route):
             "items": [
                 row
                 for row in data.get("queue") or []
-                if row.get("queue") == "Improve monitoring coverage"
+                if row.get("queue") in ("Improve monitoring", "Improve monitoring coverage")
             ],
         }
     if route == "/api/events":

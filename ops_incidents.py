@@ -8,6 +8,16 @@ from pathlib import Path
 
 SCHEMA = 1
 ACTIVE = ("Pending", "Active", "Recovering", "Unknown")
+OUTCOME_FROM_STATE = {
+    "Normal": "Normal",
+    "Resolved": "Normal",
+    "Active": "Violating",
+    "Pending": "Violating",
+    "Recovering": "Normal",
+    "Unknown": "Indeterminate",
+    "Not applicable": "Not applicable",
+    "Suppressed": "Not applicable",
+}
 
 
 def db_path():
@@ -100,109 +110,11 @@ def recent_events(conn, limit=40):
     return [dict(row) for row in rows]
 
 
-def reconcile(findings, now=None, path=None, retention_days=90):
-    now = time.time() if now is None else now
-    conn = connect(path)
-    existing = {
-        row["id"]: json.loads(row["payload"])
-        for row in conn.execute("SELECT id, payload FROM incidents")
-    }
-    seen = set()
-    changed = []
-    try:
-        conn.execute("BEGIN")
-        for finding in findings:
-            ident = incident_id(finding["ruleId"], finding["resourceId"])
-            seen.add(ident)
-            previous = existing.get(ident)
-            state = finding["state"]
-            if previous and previous.get("state") in ACTIVE and state == "Unknown":
-                state = "Unknown"
-                finding = {**finding, "state": "Unknown"}
-            if state in ("Normal", "Not applicable") and not previous:
-                continue
-            if state in ("Normal", "Resolved") and previous:
-                if previous.get("state") in ACTIVE or previous.get("state") == "Recovering":
-                    payload = {
-                        **previous,
-                        **finding,
-                        "id": ident,
-                        "state": "Resolved",
-                        "resolvedAt": now,
-                        "lastEvaluated": now,
-                        "resolutionEvidence": finding.get("evidence") or [],
-                    }
-                    _store(conn, payload)
-                    _event(conn, now, ident, "resolved", payload.get("title", ident))
-                    changed.append(payload)
-                continue
-            if state in ("Not applicable", "Suppressed") and previous and previous.get("state") in ACTIVE:
-                payload = {**previous, **finding, "id": ident, "state": state, "lastEvaluated": now}
-                _store(conn, payload)
-                changed.append(payload)
-                continue
-            if state not in ACTIVE and state != "Suppressed":
-                continue
-            if previous:
-                occurrence = previous.get("occurrenceCount", 1)
-                first = previous.get("firstObserved", now)
-                if previous.get("state") == "Resolved":
-                    occurrence += 1
-                    first = now
-                    _event(conn, now, ident, "recurrence", finding.get("title", ident))
-                elif previous.get("severity") != finding.get("severity"):
-                    _event(conn, now, ident, "severity", finding.get("severity", ""))
-                payload = {
-                    **previous,
-                    **finding,
-                    "id": ident,
-                    "firstObserved": first,
-                    "lastObserved": now if state != "Unknown" else previous.get("lastObserved", now),
-                    "lastEvaluated": now,
-                    "occurrenceCount": occurrence,
-                    "acknowledged": previous.get("acknowledged", False),
-                    "resolvedAt": None,
-                }
-            else:
-                payload = {
-                    **finding,
-                    "id": ident,
-                    "firstObserved": now,
-                    "lastObserved": now,
-                    "lastEvaluated": now,
-                    "occurrenceCount": 1,
-                    "acknowledged": False,
-                    "resolvedAt": None,
-                }
-                _event(conn, now, ident, "activated", finding.get("title", ident))
-            _store(conn, payload)
-            changed.append(payload)
-        for ident, previous in existing.items():
-            if ident in seen:
-                continue
-            if previous.get("state") in ACTIVE:
-                payload = {
-                    **previous,
-                    "state": "Unknown",
-                    "lastEvaluated": now,
-                    "unknownReason": "Current evaluation did not return this finding.",
-                }
-                _store(conn, payload)
-                _event(conn, now, ident, "unknown", "Telemetry or evaluation missing")
-        cutoff = now - retention_days * 86400
-        conn.execute(
-            "DELETE FROM incidents WHERE state='Resolved' AND resolved_at IS NOT NULL AND resolved_at < ?",
-            (cutoff,),
-        )
-        conn.execute("DELETE FROM events WHERE at < ?", (cutoff,))
-        conn.commit()
-    except Exception:
-        conn.rollback()
-        raise
-    incidents = load_all(conn)
-    events = recent_events(conn)
-    conn.close()
-    return incidents, events
+def _outcome(finding):
+    outcome = finding.get("outcome")
+    if outcome:
+        return outcome
+    return OUTCOME_FROM_STATE.get(finding.get("state"), "Indeterminate")
 
 
 def _store(conn, payload):
@@ -238,3 +150,231 @@ def _store(conn, payload):
             1 if payload.get("acknowledged") else 0,
         ),
     )
+
+
+def _base_payload(finding, ident, previous, now, state):
+    first = previous.get("firstObserved", now) if previous else now
+    occurrence = previous.get("occurrenceCount", 1) if previous else 1
+    last_observed = now
+    if previous and state == "Unknown":
+        last_observed = previous.get("lastObserved", now)
+    merged = {**(previous or {}), **finding}
+    if previous:
+        for key in ("actions", "runbook", "recovery", "completion", "diagnostics", "why", "commands", "runbookTitle"):
+            if not merged.get(key) and previous.get(key):
+                merged[key] = previous[key]
+    payload = {
+        **merged,
+        "id": ident,
+        "state": state,
+        "firstObserved": first,
+        "lastObserved": last_observed,
+        "lastEvaluated": now,
+        "occurrenceCount": occurrence,
+        "acknowledged": previous.get("acknowledged", False) if previous else False,
+        "resolvedAt": None,
+    }
+    if state != "Unknown":
+        payload.pop("unknownReason", None)
+        payload.pop("evidenceUncertainty", None)
+    return payload
+
+
+def reconcile(findings, now=None, path=None, retention_days=90, lifecycle=None):
+    now = time.time() if now is None else now
+    lifecycle = lifecycle or {}
+    persist_default = float(lifecycle.get("persistSeconds", 30))
+    recover_default = float(lifecycle.get("recoverSeconds", 90))
+    conn = connect(path)
+    existing = {
+        row["id"]: json.loads(row["payload"])
+        for row in conn.execute("SELECT id, payload FROM incidents")
+    }
+    seen = set()
+    changed = []
+    try:
+        conn.execute("BEGIN")
+        for finding in findings:
+            ident = incident_id(finding["ruleId"], finding["resourceId"])
+            seen.add(ident)
+            previous = existing.get(ident)
+            outcome = _outcome(finding)
+            persist_for = float(
+                finding.get("persistSeconds")
+                if finding.get("persistSeconds") is not None
+                else (0 if finding.get("persistRequired") is False else persist_default)
+            )
+            recover_for = float(
+                finding.get("recoverSeconds")
+                if finding.get("recoverSeconds") is not None
+                else (0 if finding.get("immediateRecovery") else recover_default)
+            )
+            if finding.get("immediateRecovery"):
+                recover_for = 0
+
+            if outcome == "Evaluation error":
+                if previous and previous.get("state") in ACTIVE:
+                    payload = _base_payload(finding, ident, previous, now, "Unknown")
+                    payload["unknownReason"] = "Rule evaluation failed."
+                    payload["evidenceUncertainty"] = True
+                    _store(conn, payload)
+                    _event(conn, now, ident, "evaluation-error", payload.get("title", ident))
+                    changed.append(payload)
+                elif not previous:
+                    payload = _base_payload(finding, ident, None, now, "Unknown")
+                    payload["unknownReason"] = "Rule evaluation failed."
+                    payload["severity"] = finding.get("severity") or "P3"
+                    _store(conn, payload)
+                    _event(conn, now, ident, "evaluation-error", payload.get("title", ident))
+                    changed.append(payload)
+                continue
+
+            if outcome in ("Indeterminate", "Stale"):
+                if previous and previous.get("state") in ACTIVE:
+                    payload = _base_payload(finding, ident, previous, now, "Unknown")
+                    payload["unknownReason"] = (
+                        "Evidence is stale."
+                        if outcome == "Stale"
+                        else "Current evidence is missing or indeterminate."
+                    )
+                    payload["evidenceUncertainty"] = True
+                    _store(conn, payload)
+                    if previous.get("state") != "Unknown":
+                        _event(conn, now, ident, "unknown", payload["unknownReason"])
+                    changed.append(payload)
+                continue
+
+            if outcome == "Not applicable":
+                if previous and previous.get("state") in ACTIVE:
+                    payload = _base_payload(finding, ident, previous, now, "Not applicable")
+                    payload["resolvedAt"] = now
+                    _store(conn, payload)
+                    _event(conn, now, ident, "not-applicable", finding.get("title", ident))
+                    changed.append(payload)
+                continue
+
+            if outcome == "Normal":
+                if not previous or previous.get("state") not in ACTIVE:
+                    continue
+                if finding.get("recoveryEligible") is False:
+                    payload = _base_payload(finding, ident, previous, now, "Recovering")
+                    payload["severity"] = previous.get("severity") or finding.get("severity")
+                    payload["queue"] = previous.get("queue") or finding.get("queue")
+                    payload["recoveringSince"] = previous.get("recoveringSince") or now
+                    payload["evidence"] = list(finding.get("evidence") or []) + [
+                        "Recovery hysteresis is still in effect."
+                    ]
+                    _store(conn, payload)
+                    if previous.get("state") != "Recovering":
+                        _event(conn, now, ident, "recovering", payload.get("title", ident))
+                    changed.append(payload)
+                    continue
+                recovering_since = previous.get("recoveringSince")
+                if previous.get("state") != "Recovering":
+                    recovering_since = now
+                elapsed = now - (recovering_since or now)
+                if recover_for > 0 and elapsed < recover_for:
+                    payload = _base_payload(finding, ident, previous, now, "Recovering")
+                    payload["severity"] = previous.get("severity") or finding.get("severity")
+                    payload["queue"] = previous.get("queue") or finding.get("queue")
+                    payload["recoveringSince"] = recovering_since
+                    payload["recoveryEvidence"] = finding.get("evidence") or []
+                    _store(conn, payload)
+                    if previous.get("state") != "Recovering":
+                        _event(conn, now, ident, "recovering", payload.get("title", ident))
+                    changed.append(payload)
+                    continue
+                payload = {
+                    **previous,
+                    **finding,
+                    "id": ident,
+                    "state": "Resolved",
+                    "resolvedAt": now,
+                    "lastEvaluated": now,
+                    "resolutionEvidence": finding.get("evidence") or [],
+                    "recoveringSince": None,
+                }
+                _store(conn, payload)
+                _event(conn, now, ident, "resolved", payload.get("title", ident))
+                changed.append(payload)
+                continue
+
+            if outcome != "Violating":
+                continue
+
+            pending_since = previous.get("pendingSince") if previous else None
+            if previous and previous.get("state") == "Resolved":
+                occurrence = previous.get("occurrenceCount", 1) + 1
+                payload = _base_payload(finding, ident, previous, now, "Active")
+                payload["occurrenceCount"] = occurrence
+                payload["firstObserved"] = now
+                payload["relatedIncident"] = previous.get("id")
+                payload["recurrenceOf"] = previous.get("resolvedAt")
+                _store(conn, payload)
+                _event(conn, now, ident, "recurrence", finding.get("title", ident))
+                changed.append(payload)
+                continue
+
+            if previous and previous.get("state") == "Recovering":
+                payload = _base_payload(finding, ident, previous, now, "Active")
+                payload["recoveringSince"] = None
+                _store(conn, payload)
+                _event(conn, now, ident, "reactivated", finding.get("title", ident))
+                changed.append(payload)
+                continue
+
+            if persist_for > 0 and (not previous or previous.get("state") == "Pending"):
+                started = pending_since or (previous.get("firstObserved") if previous else now)
+                if not previous:
+                    payload = _base_payload(finding, ident, None, now, "Pending")
+                    payload["pendingSince"] = now
+                    _store(conn, payload)
+                    _event(conn, now, ident, "pending", finding.get("title", ident))
+                    changed.append(payload)
+                    continue
+                if now - started < persist_for:
+                    payload = _base_payload(finding, ident, previous, now, "Pending")
+                    payload["pendingSince"] = started
+                    _store(conn, payload)
+                    changed.append(payload)
+                    continue
+
+            state = "Active"
+            if previous:
+                if previous.get("severity") != finding.get("severity"):
+                    _event(conn, now, ident, "severity", finding.get("severity", ""))
+                payload = _base_payload(finding, ident, previous, now, state)
+                payload["pendingSince"] = None
+            else:
+                payload = _base_payload(finding, ident, None, now, state)
+                _event(conn, now, ident, "activated", finding.get("title", ident))
+            _store(conn, payload)
+            changed.append(payload)
+
+        for ident, previous in existing.items():
+            if ident in seen:
+                continue
+            if previous.get("state") in ACTIVE:
+                payload = {
+                    **previous,
+                    "state": "Unknown",
+                    "lastEvaluated": now,
+                    "unknownReason": "Current evaluation did not return this rule/resource result.",
+                    "evidenceUncertainty": True,
+                }
+                _store(conn, payload)
+                _event(conn, now, ident, "unknown", "Evaluation omitted this rule/resource")
+        cutoff = now - retention_days * 86400
+        conn.execute(
+            "DELETE FROM incidents WHERE state='Resolved' AND resolved_at IS NOT NULL AND resolved_at < ?",
+            (cutoff,),
+        )
+        conn.execute("DELETE FROM events WHERE at < ?", (cutoff,))
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    incidents = load_all(conn)
+    events = recent_events(conn)
+    conn.close()
+    return incidents, events

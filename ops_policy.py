@@ -32,6 +32,13 @@ DEFAULTS = {
         "loadPerCpuWarning": 2.0,
         "cpuWarning": 90,
         "temperatureWarning": 80,
+        "temperatureRecover": 75,
+    },
+    "lifecycle": {
+        "persistSeconds": 30,
+        "recoverSeconds": 90,
+        "thermalPersistSeconds": 120,
+        "thermalRecoverSeconds": 180,
     },
     "expectedOffline": [],
     "criticality": {},

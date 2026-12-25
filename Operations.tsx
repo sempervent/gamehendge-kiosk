@@ -1,61 +1,75 @@
 export type Incident={
  id:string;ruleId:string;resourceId:string;title:string;severity:string;confidence:string;state:string;
- host?:string;queue?:string;category?:string;evidence?:string[];actions?:string[];probableCauses?:string[];alternatives?:string[];
- recovery?:string;runbook?:string;runbookTitle?:string;commands?:{command:string;rendered:string|null;note:string}[];
- firstObserved?:number;lastObserved?:number;occurrenceCount?:number;forecast?:{status:string;reason?:string;kind?:string;hours?:number;dailyChange?:number}
+ host?:string;hosts?:string[];queue?:string;category?:string;evidence?:string[];actions?:string[];probableCauses?:string[];alternatives?:string[];
+ recovery?:string;completion?:string;runbook?:string;runbookTitle?:string;commands?:{command:string;rendered:string|null;note:string}[];
+ firstObserved?:number;lastObserved?:number;lastEvaluated?:number;occurrenceCount?:number;why?:string;limitations?:string[];
+ forecast?:{status:string;reason?:string;kind?:string;hours?:number;dailyChange?:number;samples?:number};
+ affected?:string[];scope?:string;freshness?:string;outcome?:string;related?:string[];unknownReason?:string;measuredAt?:number;evaluatedAt?:number
 }
 export type Operations={
  assessment:string;counts:Record<string,number>;queue:Incident[];incidents:Incident[];
  events:{at:number;incident_id:string;kind:string;detail:string}[];
  engine:{state:string;evaluatedAt?:number;durationMs?:number;error?:string|null};
- limitations?:string[];forecasts?:Record<string,unknown>
+ limitations?:string[];forecasts?:Record<string,unknown>;queueTotal?:number
 }
 const age=(s:number)=>!Number.isFinite(s)||s<0?'—':s>=86400?Math.floor(s/86400)+'d':s>=3600?Math.floor(s/3600)+'h':s>=60?Math.floor(s/60)+'m':Math.floor(s)+'s'
 const tone=(severity:string)=>severity==='P1'?'bad':severity==='P2'||severity==='P3'?'warn':''
-export function Operations({data,now,open}:{data?:Operations;now:number;open:(id:string)=>void}){
+export function Operations({data,now,open,openQueue}:{data?:Operations;now:number;open:(id:string)=>void;openQueue?:()=>void}){
  const counts=data?.counts||{}
  const queue=data?.queue||[]
+ const total=data?.queueTotal??queue.length
+ const shown=queue.slice(0,4)
  const top=queue[0]
  const recent=(data?.events||[]).slice(0,2)
  if(!data)return <article><h2>Operations</h2><p>Waiting for intelligence evaluation</p></article>
  return <div className="ops">
   <section className="opstat"><small>Assessment</small><strong className={data.assessment==='Normal observed operation'?'good':data.assessment.includes('failed')?'bad':'warn'}>{data.assessment}</strong><small>Engine {data.engine?.state||'unknown'} · {data.engine?.durationMs??'—'} ms</small></section>
-  <section className="opstat"><small>Critical / urgent</small><strong className={counts.critical||counts.urgent?'bad':'good'}>{counts.critical||0} / {counts.urgent||0}</strong><small>P1 / P2</small></section>
-  <section className="opstat"><small>Investigate / maintain</small><strong className={counts.investigate?'warn':''}>{counts.investigate||0} / {counts.maintenance||0}</strong><small>P3 / scheduled</small></section>
-  <section className="opstat"><small>Coverage gaps</small><strong className={counts.coverage?'warn':'good'}>{counts.coverage||0}</strong><small>Unknown is not healthy</small></section>
-  <div className="oplist">{queue.length?queue.slice(0,4).map(row=><button key={row.id} onClick={()=>open(row.id)}><b className={tone(row.severity)}>{row.severity}</b><span>{row.title}</span><small>{row.queue} · {age(now-(row.firstObserved||now))}</small></button>):<article><h2>No actionable incidents</h2><p>Normal observed operation. Coverage limitations remain listed below.</p></article>}</div>
-  <article className="opnote"><h2>{top?top.title:'Coverage'}</h2><p>{top?(top.evidence||[])[0]:(data.limitations||[])[0]}</p><small>{recent.length?recent.map(event=>event.kind+' · '+event.detail).join(' · '):(data.limitations||[]).join(' · ')}</small></article>
+  <section className="opstat"><small>Unresolved unique</small><strong className={counts.total?'bad':'good'}>{counts.total||0}</strong><small>Active {counts.active||0} · Recovering {counts.recovering||0} · Unknown {counts.unknown||0}</small></section>
+  <section className="opstat"><small>Act now / investigate</small><strong className={counts.actNow||counts.investigate?'warn':''}>{counts.actNow||0} / {counts.investigate||0}</strong><small>P1 {counts.critical||0} · P2 {counts.urgent||0}</small></section>
+  <section className="opstat"><small>Maintain / coverage</small><strong className={counts.maintenance||counts.coverage?'warn':'good'}>{counts.maintenance||0} / {counts.coverage||0}</strong><small>Unknown is not healthy · categories do not overlap</small></section>
+  <div className="oplist">{shown.length?shown.map(row=><button key={row.id} onClick={()=>open(row.id)}><b className={tone(row.severity)}>{row.severity}</b><span>{row.title}</span><small>{row.queue} · {(row.actions||[])[0]||row.state} · {age(now-(row.firstObserved||now))}</small></button>):<article><h2>No actionable incidents</h2><p>Normal observed operation. Coverage limitations remain listed below.</p></article>}</div>
+  <article className="opnote"><div><h2>{top?top.title:'Coverage'}</h2><small>{total>shown.length?`Showing ${shown.length} of ${total} unresolved findings. `:''}{top?(top.actions||[])[0]||(top.evidence||[])[0]:(data.limitations||[])[0]}</small></div>{openQueue&&total>0?<button className="queueopen" onClick={openQueue}>Open complete queue</button>:null}</article>
  </div>
 }
 export function Actions({data,now,filter,setFilter,open}:{data?:Operations;now:number;filter:string;setFilter:(v:string)=>void;open:(id:string)=>void}){
- const rows=(data?.queue||[]).filter(row=>!filter||row.severity===filter||row.queue===filter||row.state===filter||row.host===filter)
+ const rows=(data?.queue||[]).filter(row=>!filter||row.severity===filter||row.queue===filter||row.state===filter||row.host===filter||(row.hosts||[]).includes(filter))
  return <div className="actions">
-  <div className="filters">{['','P1','P2','P3','P4','Act now','Investigate today','Schedule maintenance','Improve monitoring coverage'].map(name=><button key={name||'all'} aria-pressed={filter===name} onClick={()=>setFilter(name)}>{name||'All'}</button>)}</div>
-  <div className="oplist">{rows.length?rows.map(row=><button key={row.id} onClick={()=>open(row.id)}><b className={tone(row.severity)}>{row.severity}</b><span>{row.host||'console'} · {row.title}</span><small>{(row.evidence||[])[0]||row.state} · {age(now-(row.firstObserved||now))} · {(row.actions||[])[0]||row.queue}</small></button>):<h2>No matching actions</h2>}</div>
+  <div className="filters">{['','P1','P2','P3','P4','Act now','Investigate','Schedule maintenance','Improve monitoring','Recovering','Unknown'].map(name=><button key={name||'all'} aria-pressed={filter===name} onClick={()=>setFilter(name)}>{name||'All'}</button>)}</div>
+  <div className="oplist">{rows.length?rows.map(row=><button key={row.id} onClick={()=>open(row.id)}><b className={tone(row.severity)}>{row.severity}</b><span>{(row.hosts&&row.hosts.length>1?row.hosts.length+' hosts':row.host)||'console'} · {row.title}</span><small>{(row.actions||[])[0]||(row.evidence||[])[0]||row.state} · {age(now-(row.firstObserved||now))} · {row.queue}</small></button>):<h2>No matching actions</h2>}</div>
  </div>
 }
 export function IncidentDetail({row,now,back}:{row?:Incident;now:number;back:()=>void}){
  if(!row)return <article><h2>Incident</h2><p>Select an action to inspect evidence and recovery.</p></article>
+ const hosts=row.hosts&&row.hosts.length?row.hosts:(row.affected||[])
  return <div className="incident">
   <article>
    <h2>{row.title}</h2>
    <p><b className={tone(row.severity)}>{row.severity}</b><em>{row.state} · {row.confidence}</em></p>
+   <p>What happened<em>{row.title}</em></p>
    <p>Resource<em>{row.resourceId}</em></p>
+   <p>Scope<em>{row.scope||'resource'}{hosts.length?` · ${hosts.join(', ')}`:row.host?` · ${row.host}`:''}</em></p>
    <p>Age<em>{age(now-(row.firstObserved||now))}</em></p>
+   <p>Evidence<em>{row.freshness||'unknown'}{(row.evaluatedAt||row.lastEvaluated)?` · evaluated ${age(now-(row.evaluatedAt||row.lastEvaluated||now))} ago`:''}</em></p>
    <p>Queue<em>{row.queue}</em></p>
+   {row.state==='Unknown'&&row.unknownReason?<p>Uncertainty<em>{row.unknownReason}</em></p>:null}
   </article>
   <article>
    <h2>Evidence</h2>
-   {(row.evidence||[]).slice(0,5).map(item=><p key={item}>{item}</p>)}
-   {row.forecast&&<p>Forecast<em>{row.forecast.status==='ok'?`${row.forecast.kind} over ${row.forecast.hours?.toFixed(1)}h`:`withheld · ${row.forecast.reason}`}</em></p>}
+   <p>Why it matters<em>{row.why||'This condition needs operator review.'}</em></p>
+   {(row.evidence||[]).slice(0,8).map(item=><p key={item}>{item}</p>)}
+   {row.forecast&&<p>Forecast<em>{row.forecast.status==='ok'?`${row.forecast.kind} over ${row.forecast.hours?.toFixed(1)}h · ${row.forecast.samples||'?'} samples`:`unavailable · ${row.forecast.reason}`}</em></p>}
+   {(row.limitations||[]).map(item=><p key={item}>Limitation<em>{item}</em></p>)}
+   {(row.related||[]).length?<p>Related<em>{(row.related||[]).join(', ')}</em></p>:null}
   </article>
   <article>
    <h2>Action and recovery</h2>
+   <p>What to do<em>{(row.actions||[])[0]||row.runbookTitle||'Inspect evidence'}</em></p>
    <p>Cause<em>{(row.probableCauses||[])[0]||'Not established'}</em></p>
    <p>Also possible<em>{(row.alternatives||[])[0]||'None recorded'}</em></p>
-   <p>Next<em>{(row.actions||[])[0]||row.runbookTitle||'Inspect evidence'}</em></p>
-   <p>Recovery<em>{row.recovery||'Fresh measurements return to the recovery condition.'}</em></p>
-   {(row.commands||[]).slice(0,2).map(item=><p key={item.command}>{item.rendered||item.note||item.command}</p>)}
+   <p>How to verify<em>{row.recovery||row.completion||'Fresh measurements return to the recovery condition.'}</em></p>
+   {row.completion&&row.completion!==row.recovery?<p>Maintenance complete<em>{row.completion}</em></p>:null}
+   {(row.commands||[]).slice(0,3).map(item=><p key={item.command}>{item.rendered||item.note||item.command}</p>)}
+   {(row.affected||[]).length>1?<p>Uncovered<em>{(row.affected||[]).join(', ')}</em></p>:null}
    <button onClick={back}>Back to actions</button>
   </article>
  </div>
