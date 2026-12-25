@@ -315,6 +315,39 @@ def inventory_rows(rows, targets, mode, now=None):
         if key in fields and fields[key] != value:
             record["ambiguous"] = True
         fields[key] = value
+    hr_sizes = defaultdict(list)
+    vendor_sizes = defaultdict(list)
+    for r in records.values():
+        if r["job"] != "qnap" or r["kind"] != "Volume":
+            continue
+        fields = r["fields"]
+        if r["extra"].startswith("QNAP "):
+            if "state" in fields:
+                fields["state"] = qnap.volume_state_text(fields["state"]) or fields["state"]
+            if isinstance(fields.get("size"), (int, float)):
+                vendor_sizes[r["host"]].append(fields["size"])
+        elif qnap.user_volume(r["name"]):
+            units, blocks = fields.get("units"), fields.get("blocks")
+            if (
+                isinstance(units, (int, float))
+                and isinstance(blocks, (int, float))
+                and units > 0
+                and blocks > 0
+            ):
+                hr_sizes[r["host"]].append(units * blocks)
+    for host, sizes in vendor_sizes.items():
+        factor = qnap.capacity_scale(sizes, hr_sizes.get(host, ()))
+        if factor == 1:
+            continue
+        for r in records.values():
+            if (
+                r["host"] == host
+                and r["kind"] == "Volume"
+                and r["extra"].startswith("QNAP ")
+            ):
+                for key in ("size", "free"):
+                    if isinstance(r["fields"].get(key), (int, float)):
+                        r["fields"][key] *= factor
     for r in records.values():
         if r["kind"] in ("Mount", "Volume", "Filesystem", "RAID", "Appliance"):
             continue

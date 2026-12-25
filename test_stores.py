@@ -640,3 +640,90 @@ def test_multiple_qnap_pools_and_volumes():
     volumes = {i["name"]: i["fields"]["size"] for i in items if i["kind"] == "Volume"}
     assert pools == {"Pool 1": 1000, "Pool 2": 2000}
     assert volumes == {"Vol1": 1000, "Vol2": 2000}
+
+
+def test_qnap_volume_capacity_uses_1024_byte_units_when_hr_matches():
+    from qnap import capacity_scale, volume_state_text
+
+    vendor = 122259836176
+    hr = 1910318388 * 65536
+    assert capacity_scale([vendor], [hr]) == 1024
+    assert capacity_scale([hr], [hr]) == 1
+    assert capacity_scale([4096], [65536 * 100]) == 1
+    assert capacity_scale([vendor], []) == 1
+    assert volume_state_text("Warning...") == "WARNING"
+    assert volume_state_text("Ready") == "Ready"
+    t = dict(host="archive", job="qnap")
+    rows = [
+        ("qnap_size", dict(t, qnapVolumeIndex="1", qnapVolumeName="tela"), vendor),
+        (
+            "qnap_free",
+            dict(t, qnapVolumeIndex="1", qnapVolumeName="tela"),
+            10667119704,
+        ),
+        (
+            "qnap_state",
+            dict(
+                t,
+                qnapVolumeIndex="1",
+                qnapVolumeName="tela",
+                **{"gamehendge_qnap_volume_state": "Warning..."},
+            ),
+            1,
+        ),
+        (
+            "hr_units",
+            dict(t, hrStorageIndex="52", hrStorageDescr="/share/CACHEDEV1_DATA"),
+            65536,
+        ),
+        (
+            "hr_blocks",
+            dict(t, hrStorageIndex="52", hrStorageDescr="/share/CACHEDEV1_DATA"),
+            1910318388,
+        ),
+        (
+            "hr_usedBlocks",
+            dict(t, hrStorageIndex="52", hrStorageDescr="/share/CACHEDEV1_DATA"),
+            1743636194,
+        ),
+        ("hr_units", dict(t, hrStorageIndex="45", hrStorageDescr="/mnt/ext"), 4096),
+        ("hr_blocks", dict(t, hrStorageIndex="45", hrStorageDescr="/mnt/ext"), 100),
+        ("hr_usedBlocks", dict(t, hrStorageIndex="45", hrStorageDescr="/mnt/ext"), 10),
+    ]
+    items, _ = inventory_rows(rows, [t], "auto", 1000)
+    names = {(i["kind"], i["name"]) for i in items}
+    assert ("Volume", "tela") in names
+    assert ("Volume", "/share/CACHEDEV1_DATA") not in names
+    assert ("Filesystem", "/mnt/ext") in names
+    volume = next(i for i in items if i["name"] == "tela")
+    assert volume["fields"]["size"] == vendor * 1024
+    assert volume["fields"]["free"] == 10667119704 * 1024
+    assert volume["fields"]["state"] == "WARNING"
+
+
+def test_qnap_volume_capacity_stays_bytes_when_hr_already_matches():
+    t = dict(host="archive", job="qnap")
+    size = 125194625875968
+    rows = [
+        ("qnap_size", dict(t, qnapVolumeIndex="1", qnapVolumeName="tela"), size),
+        ("qnap_free", dict(t, qnapVolumeIndex="1", qnapVolumeName="tela"), size // 10),
+        (
+            "hr_units",
+            dict(t, hrStorageIndex="52", hrStorageDescr="/share/CACHEDEV1_DATA"),
+            65536,
+        ),
+        (
+            "hr_blocks",
+            dict(t, hrStorageIndex="52", hrStorageDescr="/share/CACHEDEV1_DATA"),
+            1910318388,
+        ),
+        (
+            "hr_usedBlocks",
+            dict(t, hrStorageIndex="52", hrStorageDescr="/share/CACHEDEV1_DATA"),
+            1743636194,
+        ),
+    ]
+    items, _ = inventory_rows(rows, [t], "auto", 1000)
+    volume = next(i for i in items if i["name"] == "tela")
+    assert volume["fields"]["size"] == size
+    assert volume["fields"]["free"] == size // 10

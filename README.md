@@ -103,3 +103,7 @@ Storage inventory now keeps pool, dataset, RAID member and SMART disk identities
 ## Release 0.5.3
 
 QNAP storage inventory now separates HOST-RESOURCES system filesystems from user data volumes and can present storage pools, RAID groups, physical disks and logical volumes when those SNMP tables are collected. The SNMP helper probes QTS 5 and NAS-MIB tables independently and keeps HOST-RESOURCES for internal mounts. Pool, RAID and volume capacities are not summed. RAID or disk health is shown only when the appliance returns those objects.
+
+## Release 0.5.4
+
+QNAP vendor volume capacity is converted to bytes when the appliance reports 1024-byte units that match HOST-RESOURCES user-volume measurements. Truncated volume status such as Warning is shown as WARNING. Capacity pressure, operational health and telemetry freshness remain independent, and a volume above 90% used still reports Low space.
