@@ -27,7 +27,12 @@ For a Linux Openbox kiosk, manage.sh supports an optional staged systemd or Comp
     sudo bash manage.sh status
     sudo bash manage.sh activate
 
-Restart the graphical session after activation. For Compose as a managed kiosk deployment, use the docker subcommand instead of stage. Choose one method. If you have a previous managed installation, use its own rollback command before staging.
+Restart the graphical session after activation. For Compose as a managed kiosk deployment, use the docker subcommand instead of stage. Choose one method. For an existing native managed installation, pull the latest code and use the in-place upgrade command. It validates the local configuration, backs up the installed application and unit, restarts only the console service, and restores the previous version if verification fails. It leaves the existing launcher unchanged.
+
+    git pull --ff-only
+    sudo bash manage.sh upgrade
+
+Reload the browser after a successful upgrade if it already opens the HTTP console. There is no need to rerun activation or restart the display manager. For an existing Compose deployment use its own rollback command before staging.
 
     sudo bash manage.sh rollback
 
