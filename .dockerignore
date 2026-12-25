@@ -1,0 +1,6 @@
+*
+!requirements.txt
+!dist/
+!inventory.yaml
+!server.py
+!telemetry.py

@@ -1,0 +1,56 @@
+# Gamehendge Console
+
+A self-hosted, touch-friendly infrastructure monitoring console. React and TypeScript frontend, read-only Prometheus queries and a Python backend. Supports native systemd or Docker Compose deployment.
+
+## Configure
+
+Clone this repository and copy .env.example to .env. Edit it locally:
+
+    cp .env.example .env
+    chmod 600 .env
+    vim .env
+
+PROMETHEUS_URL is the trusted Prometheus HTTP endpoint. HOST_ROLES is a JSON object mapping logical roles to Prometheus host labels. TARGET_INVENTORY is a JSON array of objects with host, job and interval (seconds). The example uses synthetic labels. Set the variables to match your own targets. Do not commit .env. The inventory.yaml file is a synthetic fallback for tests and development.
+
+## Deploy
+
+The production frontend is included. To operate the API independently use Docker Compose with the local configuration:
+
+    docker compose up -d --build
+    curl -fsS http://127.0.0.1:8787/healthz
+
+The API binds only to loopback and reads Prometheus. Use an SSH tunnel to preview from another machine. Do not expose the unauthenticated API on untrusted networks.
+
+For a Linux Openbox kiosk, manage.sh supports an optional staged systemd or Compose deployment. Review the generic example paths in the script and adapt them to your own installation. It preserves a backup of the kiosk launcher, replaces the local HTML URL with the console HTTP URL, and can roll back. It requires root, Python 3, curl and systemd. Save local graphical work before restarting a display manager.
+
+    sudo bash manage.sh stage
+    sudo bash manage.sh status
+    sudo bash manage.sh activate
+
+Restart the graphical session after activation. For Compose as a managed kiosk deployment, use the docker subcommand instead of stage. Choose one method. If you have a previous managed installation, use its own rollback command before staging.
+
+    sudo bash manage.sh rollback
+
+Restart the graphical session after rollback if the launcher had been activated. The old local page and any independent collector remain intact.
+
+## Telemetry
+
+The console shows targets, CPU, memory, load, network rates, storage, containers, home automation, AI host metrics, power sensors and alerts. Availability is assessed by scrape status and age. The storage view also checks embedded collector completion timestamps. Missing series remain unknown. SNMP uptime is agent uptime, and does not establish array or disk health. Container image-series counts and aggregated network rates are approximations. Power sensors are individual reported values, not an aggregate rack total. No external notifications are sent.
+
+Known limitation: when both combined and dedicated storage collector timestamps exist, a stale dedicated timestamp may mask a current combined collector. Verify which collector owns the readings before changing the freshness policy.
+
+## Development
+
+    npm install
+    npm test
+    npm run build
+
+For backend tests:
+
+    uv run --with-requirements requirements.txt --with pytest --with httpx python -m pytest test_console.py
+
+With the service running on loopback, install Playwright Chromium and run:
+
+    npx playwright test kiosk.spec.ts
+
+Build documentation with uvx mkdocs build --strict. Rebuild and commit dist when frontend source changes. The repository ships pinned direct dependencies, but does not currently include a transitive dependency lockfile.

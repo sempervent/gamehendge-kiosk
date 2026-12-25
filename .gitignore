@@ -1,0 +1,16 @@
+.env
+node_modules/
+__pycache__/
+.pytest_cache/
+.ruff_cache/
+.venv/
+site/
+playwright-report/
+test-results/
+*.tar.gz
+*.zip
+
+# Prebuilt kiosk bundle
+!dist/
+!dist/**
+node_modules

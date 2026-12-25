@@ -1,0 +1,17 @@
+[
+  {
+    "host": "monitor-example",
+    "job": "node-exporter",
+    "interval": 30
+  },
+  {
+    "host": "monitor-example",
+    "job": "prometheus",
+    "interval": 30
+  },
+  {
+    "host": "storage-example",
+    "job": "node-exporter",
+    "interval": 30
+  }
+]

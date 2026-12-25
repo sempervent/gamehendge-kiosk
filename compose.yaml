@@ -1,0 +1,17 @@
+name: gamehendge-console
+services:
+  console:
+    build: .
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    env_file: .env
+    environment:
+      PYTHONDONTWRITEBYTECODE: "1"
+    ports: ["127.0.0.1:8787:8080"]
+    healthcheck:
+      test: ["CMD","python","-c","import urllib.request;urllib.request.urlopen('http://127.0.0.1:8080/healthz',timeout=3)"]
+      interval: 15s
+      timeout: 5s
+      retries: 4

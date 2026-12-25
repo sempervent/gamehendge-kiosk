@@ -1,0 +1,26 @@
+*{box-sizing:border-box}body{color:#ecfff4;font:18px system-ui,sans-serif;font-variant-numeric:tabular-nums}
+#root{height:100dvh;display:grid;grid-template-rows:58px minmax(0,1fr) 72px}
+header,h1,h2,p,strong{display:flex;align-items:center;margin:0}
+header{padding:0 22px;gap:26px;background:#0e2a22;border-bottom:1px solid #214539}
+h1{font-size:22px;letter-spacing:3px;gap:12px;color:#91efbe}h2{font-size:23px;justify-content:space-between}
+header h2{margin-right:auto;border-left:1px solid #457260;padding-left:24px}
+main{overflow:auto;padding:10px 16px}
+.six,.three,.services,.power{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;height:100%}
+.six{grid-template-rows:1fr 1fr}.services,.power{grid-template-columns:repeat(4,minmax(0,1fr))}
+article,.tile,section{padding:12px 18px;border:1px solid #295043;background:linear-gradient(110deg,#14352c,#102820);border-radius:12px;text-align:left;min-width:0}
+.tile,section{display:flex;flex-direction:column;justify-content:center;gap:3px;padding:6px 18px}
+.tile strong{font-size:clamp(24px,2.35vw,38px);text-transform:capitalize;line-height:1.14}
+small{color:#add1c0;font-size:16px;display:block;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+section strong,p{justify-content:space-between}p{height:32px;color:#bbd7cb;font-size:17px}
+article h2{margin-bottom:8px}em{color:white;font-style:normal;font-weight:600}
+b{font-size:14px;letter-spacing:1px;text-transform:uppercase}
+.good{color:#85efb4}.warn{color:#ffcf7c}.bad{color:#ff938e}
+.table{display:grid;grid-auto-rows:minmax(35px,auto);align-items:center}
+.table>*{padding:5px 14px;border-bottom:1px solid #214237;overflow-wrap:anywhere}
+.meter{display:flex;align-items:center;gap:10px}.meter i{width:70px;height:6px;background:#29463d;border-radius:4px}
+u{display:block;height:100%;background:#7eeab6;border-radius:4px}
+nav{display:grid;grid-template-columns:72px repeat(4,1fr) 72px;padding:6px;gap:6px;touch-action:pan-y;user-select:none}
+button{border:1px solid #305448;border-radius:9px;font:600 19px system-ui;background:#142e25;color:#c1efdb;touch-action:manipulation}
+button:enabled{cursor:pointer}button.active,button:enabled:active{background:#97edbc;color:#082218}
+nav button[aria-label]{font-size:36px;line-height:1}
+@media(max-width:960px){body,button,small,p{font-size:14px}h1,h2{font-size:17px}header{gap:12px}.services,.power,.three,.six{grid-template-columns:repeat(2,minmax(0,1fr));height:auto}.tile,section{min-height:88px}}
