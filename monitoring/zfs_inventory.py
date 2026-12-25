@@ -1,11 +1,22 @@
 """Read-only ZFS inventory for the node exporter textfile collector."""
 
 import os
+import re
 import subprocess
 import sys
 import tempfile
 import time
 from pathlib import Path
+
+
+VDEV = re.compile(
+    r"^(raidz[0-9]*|mirror|spare|replacing|draid[0-9]*|log|cache)(-[0-9]+)?$",
+    re.I,
+)
+STATUS_ROW = re.compile(
+    r"^\t+(.+?)\s+(ONLINE|DEGRADED|FAULTED|OFFLINE|UNAVAIL|REMOVED|AVAIL|INUSE)\s+"
+    r"([0-9]+|-)\s+([0-9]+|-)\s+([0-9]+|-)\s*$"
+)
 
 
 def read(*args):
@@ -18,13 +29,94 @@ def label(value):
     return value.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n")
 
 
+def disk_id(name):
+    base = name.rstrip("/").split("/")[-1]
+    if base.endswith("-part1"):
+        return base[: -len("-part1")]
+    return base
+
+
+def metric(name, labels, value):
+    if labels:
+        return name + "{" + labels + "} " + str(value)
+    return name + " " + str(value)
+
+
+def pool_labels(pool):
+    return 'pool="' + label(pool) + '"'
+
+
+def parse_status(lines):
+    pools = {}
+    pool = None
+    in_config = False
+    for raw in lines:
+        line = raw.rstrip("\n")
+        stripped = line.strip()
+        if stripped.startswith("pool:"):
+            pool = stripped.split(":", 1)[1].strip()
+            pools[pool] = {"state": "", "topology": [], "members": []}
+            in_config = False
+            continue
+        if pool is None:
+            continue
+        if stripped.startswith("state:"):
+            pools[pool]["state"] = stripped.split(":", 1)[1].strip()
+            continue
+        if stripped == "config:":
+            in_config = True
+            continue
+        if stripped.startswith("errors:"):
+            in_config = False
+            continue
+        if not in_config:
+            continue
+        match = STATUS_ROW.match(line)
+        if not match:
+            continue
+        name, state, read_err, write_err, cksum_err = match.groups()
+        name = name.strip()
+        if name == pool:
+            continue
+        if VDEV.match(name.split("/")[-1]):
+            pools[pool]["topology"].append(name.split("/")[-1])
+            continue
+        if name.lower() in ("logs", "spares", "cache", "special"):
+            pools[pool]["topology"].append(name.lower())
+            continue
+        pools[pool]["members"].append(
+            {
+                "disk": disk_id(name),
+                "path": name,
+                "state": state,
+                "read": None if read_err == "-" else read_err,
+                "write": None if write_err == "-" else write_err,
+                "checksum": None if cksum_err == "-" else cksum_err,
+            }
+        )
+    return pools
+
+
+def status_lines():
+    try:
+        return read("zpool", "status", "-P")
+    except (subprocess.CalledProcessError, OSError):
+        return read("zpool", "status")
+
+
 def collect():
     lines = []
+    pools = []
     for row in read("zpool", "list", "-Hp", "-o", "name,health,size,free,alloc"):
         pool, state, size, free, allocated = row.split("\t")
-        labels = 'pool="' + label(pool) + '"'
+        pools.append(pool)
+        labels = pool_labels(pool)
         lines.append(
-            "gamehendge_kiosk_pool_state{" + labels + ',state="' + label(state) + '"} 1'
+            metric(
+                "gamehendge_kiosk_pool_state",
+                labels + ',state="' + label(state) + '"',
+                1,
+            )
         )
         for key, value in (
             ("size_bytes", size),
@@ -32,37 +124,120 @@ def collect():
             ("allocated_bytes", allocated),
         ):
             if value.isdigit():
-                lines.append(
-                    "gamehendge_kiosk_pool_" + key + "{" + labels + "} " + value
-                )
+                lines.append(metric("gamehendge_kiosk_pool_" + key, labels, value))
     if not lines:
         raise RuntimeError("No pools returned")
     for row in read(
-        "zfs", "list", "-Hp", "-t", "filesystem,volume", "-o", "name,available"
+        "zfs",
+        "list",
+        "-Hp",
+        "-t",
+        "filesystem,volume",
+        "-o",
+        "name,used,available,referenced,mountpoint",
     ):
-        dataset, available = row.split("\t")
+        parts = row.split("\t")
+        if len(parts) < 3:
+            continue
+        dataset, used, available = parts[0], parts[1], parts[2]
+        labels = (
+            'pool="'
+            + label(dataset.split("/")[0])
+            + '",dataset="'
+            + label(dataset)
+            + '"'
+        )
         if available.isdigit():
             lines.append(
-                'gamehendge_kiosk_dataset_available_bytes{pool="'
-                + label(dataset.split("/")[0])
-                + '",dataset="'
-                + label(dataset)
-                + '"} '
-                + available
+                metric("gamehendge_kiosk_dataset_available_bytes", labels, available)
             )
-    lines.append("gamehendge_kiosk_zfs_success_seconds " + str(int(time.time())))
+        if used.isdigit():
+            lines.append(metric("gamehendge_kiosk_dataset_used_bytes", labels, used))
+    try:
+        status = parse_status(status_lines())
+    except (subprocess.CalledProcessError, OSError, RuntimeError):
+        status = {}
+    for pool in pools:
+        info = status.get(pool) or {}
+        labels = pool_labels(pool)
+        topology = ",".join(info.get("topology") or [])
+        if topology:
+            lines.append(
+                metric(
+                    "gamehendge_kiosk_pool_topology",
+                    labels + ',topology="' + label(topology) + '"',
+                    1,
+                )
+            )
+        members = info.get("members") or []
+        lines.append(
+            metric("gamehendge_kiosk_pool_member_count", labels, len(members))
+        )
+        for member in members:
+            disk = member["disk"]
+            member_labels = labels + ',disk="' + label(disk) + '"'
+            lines.append(
+                metric("gamehendge_kiosk_device_present", member_labels, 1)
+            )
+            lines.append(
+                metric(
+                    "gamehendge_kiosk_device_state",
+                    member_labels + ',state="' + label(member["state"]) + '"',
+                    1,
+                )
+            )
+            for key in ("read", "write", "checksum"):
+                value = member[key]
+                if value is not None and str(value).isdigit():
+                    lines.append(
+                        metric(
+                            "gamehendge_kiosk_device_" + key + "_errors",
+                            member_labels,
+                            value,
+                        )
+                    )
+    lines.append(metric("gamehendge_kiosk_zfs_collect_success", "", 1))
+    lines.append(
+        metric("gamehendge_kiosk_zfs_success_seconds", "", int(time.time()))
+    )
     return "\n".join(lines) + "\n"
 
 
+def publish(directory, name, data):
+    directory = Path(directory)
+    with tempfile.NamedTemporaryFile(
+        mode="w", dir=str(directory), delete=False
+    ) as out:
+        out.write(data)
+        os.fchmod(out.fileno(), 0o644)
+        tmp = out.name
+    os.replace(tmp, str(directory / name))
+
+
+def publish_failure(directory):
+    publish(
+        directory,
+        "gamehendge_kiosk_zfs_status.prom",
+        metric("gamehendge_kiosk_zfs_collect_success", "", 0) + "\n",
+    )
+
+
 if __name__ == "__main__":
-    data = collect()
+    try:
+        data = collect()
+    except Exception:
+        if len(sys.argv) > 1:
+            try:
+                publish_failure(sys.argv[1])
+            except Exception:
+                pass
+        raise
     if len(sys.argv) == 1:
         print(data, end="")
     else:
-        directory = Path(sys.argv[1])
-        with tempfile.NamedTemporaryFile(
-            mode="w", dir=str(directory), delete=False
-        ) as out:
-            out.write(data)
-            os.fchmod(out.fileno(), 0o644)
-        os.replace(out.name, str(directory / "gamehendge_kiosk_zfs.prom"))
+        publish(sys.argv[1], "gamehendge_kiosk_zfs.prom", data)
+        publish(
+            sys.argv[1],
+            "gamehendge_kiosk_zfs_status.prom",
+            metric("gamehendge_kiosk_zfs_collect_success", "", 1) + "\n",
+        )

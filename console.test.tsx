@@ -112,7 +112,9 @@ it('separates volume capacity, pool failures and stale disk health',async()=>{
  expect(rows[1].details).toContainEqual(['Free','3.00 MiB'])
  const old=inventory([{...pool,at:500}],[node],'node',2000,[])
  expect(old[0].status).toBe('Stale')
- expect(old[0].details).not.toContainEqual(['Pool online','No'])
+ expect(old[0].freshness).toBe('Stale')
+ expect(old[0].details).toContainEqual(['Pool online','No'])
+ expect(overall(old)).toBe('Check')
  expect(inventory([],[t],'node',2000,[])[0].status).toBe('Agent up')
 })
 
@@ -128,4 +130,64 @@ it('reports QNAP vendor volume health and capacity without claiming RAID health'
  const [legacy]=inventory([{...pool,fields:{totalText:'7.20 TB',freeText:'2.80 TB',state:'Ready'} as any}],[target],'node',2000,[])
  expect(legacy.percent).toBeNull()
  expect(legacy.details).toContainEqual(['Total (reported)','7.20 TB'])
+})
+
+it('keeps historical checksum evidence from classifying an online pool as failed',async()=>{
+ const {inventory,overall}=await import('./Storage')
+ const node={host:'node',job:'node-exporter',stamp:2000,state:'up',seconds:.02,samples:15}
+ const pool={host:'node',job:node.job,name:'tank',extra:'',kind:'Pool',source:'kioskAt',at:1999,fields:{state:'ONLINE',size:1000,free:400,allocated:600}}
+ const member={host:'node',job:node.job,name:'wwn-aaa',extra:'tank',kind:'Member',pool:'tank',source:'kioskAt',at:1999,fields:{state:'ONLINE',present:1,read:0,write:0,checksum:8,checksumRise:0}}
+ const rows=inventory([pool,member],[node],'node',2000,[])
+ expect(rows.find(r=>r.kind==='Pool')!.status).toBe('Healthy')
+ expect(rows.find(r=>r.kind==='Member')!.status).toBe('History')
+ expect(overall(rows)).toBe('Healthy')
+ const rising=inventory([pool,{...member,fields:{...member.fields,checksumRise:2}}],[node],'node',2000,[])
+ expect(rising.find(r=>r.kind==='Member')!.status).toBe('Inspect')
+})
+
+it('does not treat a stale collector as proof that storage is healthy',async()=>{
+ const {inventory,overall}=await import('./Storage')
+ const node={host:'node',job:'node-exporter',stamp:2000,state:'up',seconds:.02,samples:15}
+ const pool={host:'node',job:node.job,name:'tank',extra:'',kind:'Pool',source:'kioskAt',at:100,fields:{state:'ONLINE',size:1000,free:400}}
+ const disk={host:'node',job:node.job,name:'wwn-aaa',extra:'',kind:'Disk',source:'storageAt',at:100,fields:{smart:1,collected:1,pending:0}}
+ const rows=inventory([pool,disk],[node],'node',2000,[])
+ expect(rows.every(r=>r.status==='Stale')).toBe(true)
+ expect(overall(rows)).toBe('Check')
+})
+
+it('reports query failure and missing disk measurements without inventing zeroes',async()=>{
+ const {inventory}=await import('./Storage')
+ const node={host:'node',job:'node-exporter',stamp:2000,state:'up',seconds:.02,samples:15}
+ const disk={host:'node',job:node.job,name:'wwn-aaa',extra:'',kind:'Disk',source:'kioskSmartAt',at:1999,fields:{smart:1}}
+ const row=inventory([disk],[node],'node',2000,[]).find(r=>r.kind==='Disk')!
+ expect(row.details.find(([k])=>k==='Pending sectors')).toBeUndefined()
+ expect(row.details).toContainEqual(['SMART passed','Yes'])
+ const failed=inventory([disk],[node],'node',2000,['storage'])
+ expect(failed[0].status).toBe('Query failed')
+ expect(failed[0].details.find(([k])=>k==='SMART passed')).toBeUndefined()
+})
+
+it('drills from host storage into a pool dataset and member disk',async()=>{
+ Object.assign(globalThis,{IS_REACT_ACT_ENVIRONMENT:true})
+ const stamp=Date.now()/1000
+ const targets=[{host:'node',job:'node-exporter',state:'up',stamp,interval:15}]
+ vi.stubGlobal('fetch',async()=>({ok:true,json:async()=>({
+  targets,at:stamp,errors:[],roles:{storage:'node',nas:'nas-example'},
+  stores:[
+   {host:'node',job:'node-exporter',kind:'Pool',name:'tank',extra:'',pool:'tank',fields:{state:'ONLINE',size:1000,free:400,allocated:600,topology:'raidz1-0',members:2},source:'kioskAt',at:stamp},
+   {host:'node',job:'node-exporter',kind:'Dataset',name:'tank/data',extra:'tank',pool:'tank',fields:{available:400,used:200},source:'kioskAt',at:stamp},
+   {host:'node',job:'node-exporter',kind:'Member',name:'wwn-aaa',extra:'tank',pool:'tank',fields:{state:'ONLINE',present:1,read:0,write:0,checksum:0},source:'kioskAt',at:stamp}
+  ],
+  stats:{},alerts:[],power:[]
+ })}))
+ const div=document.createElement('div'),root=createRoot(div)
+ await act(async()=>root.render(<Console/>))
+ await act(async()=>[...div.querySelectorAll('nav button')].find(b=>b.textContent==='Storage')!.click())
+ expect(div.textContent).toContain('tank')
+ await act(async()=>[...div.querySelectorAll('.storelist button')].find(b=>b.textContent?.includes('tank/data'))!.click())
+ expect(div.querySelector('article')?.textContent).toContain('tank/data')
+ expect(div.querySelector('article')?.textContent).toContain('shared')
+ await act(async()=>[...div.querySelectorAll('.storelist button')].find(b=>b.textContent?.includes('wwn-aaa'))!.click())
+ expect(div.querySelector('article')?.textContent).toContain('Checksum errors')
+ await act(async()=>root.unmount())
 })
