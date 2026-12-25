@@ -12,6 +12,10 @@ Clone this repository and copy .env.example to .env. Edit it locally:
 
 PROMETHEUS_URL is the trusted Prometheus HTTP endpoint. HOST_ROLES is a JSON object mapping logical roles to Prometheus host labels. TARGET_INVENTORY is a JSON array of objects with host, job and interval (seconds). The example uses synthetic labels. Set the variables to match your own targets. Do not commit .env. The inventory.yaml file is a synthetic fallback for tests and development.
 
+## Validate before deployment
+
+Run `bash manage.sh preflight` from the checkout. It reads the private .env, rejects example hosts and URLs, queries Prometheus and checks the configured host/job pairs. It does not modify the service. Staging and upgrading repeat the check automatically. Partial availability is allowed so a degraded host can still be monitored. If the installed service was restored after a failed upgrade, correct the checkout configuration before retrying.
+
 ## Deploy
 
 The production frontend is included. To operate the API independently use Docker Compose with the local configuration:

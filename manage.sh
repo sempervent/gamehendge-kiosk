@@ -1,7 +1,7 @@
 #!/bin/bash
 set -euo pipefail
 cd -- "$(dirname -- "$0")"
-[[ $EUID == 0 ]] || { echo 'Run via sudo bash manage.sh ACTION'; exit 1; }
+[[ $EUID == 0 || ${1:-} == preflight ]] || { echo 'Run via sudo bash manage.sh ACTION'; exit 1; }
 root=/opt/gamehendge-console
 unit=gamehendge-console.service
 launch=/home/kiosk/.config/openbox/autostart
@@ -44,23 +44,55 @@ for line in p.read_text().splitlines():
     value=value.strip()
     if value.startswith("'") and value.endswith("'"):
         value=value[1:-1]
-    values[key.strip()]=value
+    key=key.strip()
+    if key in values:
+        raise SystemExit("Duplicate configuration key in .env")
+    values[key]=value
 url=urlsplit(values.get('PROMETHEUS_URL',''))
 if url.scheme not in ('http','https') or not url.hostname:
     raise SystemExit("Set a valid PROMETHEUS_URL.")
-roles=json.loads(values['HOST_ROLES'])
-targets=json.loads(values['TARGET_INVENTORY'])
+if url.hostname.endswith('.invalid'):
+    raise SystemExit("Example Prometheus URL in .env. Restore the private configuration first.")
+try:
+    roles=json.loads(values['HOST_ROLES'])
+    targets=json.loads(values['TARGET_INVENTORY'])
+except (KeyError, ValueError):
+    raise SystemExit("Missing or invalid HOST_ROLES or TARGET_INVENTORY JSON in .env.")
 if not isinstance(roles,dict) or not all(isinstance(roles.get(k),str) and roles[k] for k in ('monitor','automation','storage','nas','secondary','ai')):
     raise SystemExit("HOST_ROLES must map all six configured roles.")
-if not isinstance(targets,list) or not targets or not all(isinstance(t.get('host'),str) and isinstance(t.get('job'),str) and isinstance(t.get('interval'),int) and t['interval']>0 for t in targets):
+if not isinstance(targets,list) or not targets or not all(isinstance(t,dict) and isinstance(t.get('host'),str) and isinstance(t.get('job'),str) and isinstance(t.get('interval'),int) and t['interval']>0 for t in targets):
     raise SystemExit("TARGET_INVENTORY must contain valid targets.")
 if len({(t['host'],t['job']) for t in targets})!=len(targets):
     raise SystemExit("Duplicate host/job pairs in inventory.")
+examples={k+'-example' for k in ('monitor','automation','storage','nas','secondary','ai')}
+if examples.intersection([*roles.values(),*(t['host'] for t in targets)]):
+    raise SystemExit("Example host labels in .env. Restore your private host roles and inventory.")
+if values.get('ZFS_TIMESTAMP_SOURCE','auto') not in ('auto','combined','dedicated'):
+    raise SystemExit('Invalid ZFS_TIMESTAMP_SOURCE.')
 for src in ('local.py','telemetry.py','server.py'):
     compile(pathlib.Path(src).read_bytes(),src,'exec')
 if not pathlib.Path('dist/index.html').is_file():
     raise SystemExit("Built frontend missing.")
-print("Release and private configuration validated.")
+from urllib.request import Request,urlopen
+from urllib.parse import urlencode
+from urllib.error import HTTPError
+request=Request(values['PROMETHEUS_URL'].rstrip('/')+'/api/v1/query',
+                data=urlencode({'query':'up','timeout':'5s'}).encode())
+try:
+    with urlopen(request,timeout=8) as response:
+        result=json.load(response)
+    if result['status']!='success' or result['data']['resultType']!='vector':
+        raise ValueError('Invalid Prometheus response')
+    active={(r['metric'].get('host'),r['metric'].get('job')) for r in result['data']['result'] if float(r['value'][1])==1}
+except HTTPError as exc:
+    raise SystemExit('Prometheus query rejected (HTTP %d). Check endpoint and access.' % exc.code)
+except (OSError,KeyError,TypeError,ValueError) as exc:
+    raise SystemExit('Prometheus preflight failed (%s). Check URL, routing and API availability.' % type(exc).__name__)
+configured={(t['host'],t['job']) for t in targets}
+count=len(configured & active)
+if not count:
+    raise SystemExit('No healthy matching Prometheus targets. Check host and job labels in .env.')
+print("Preflight passed. %d/%d configured targets up." % (count,len(configured)))
 PYCONFIG
 }
 wait_ready(){
@@ -82,6 +114,7 @@ print("Configured runtime verified.")
 '
 }
 case "${1:-help}" in
+preflight) validate_release ;;
 upgrade)
   validate_release
   [[ -d "$root" && ! -L "$root" && -f "$root/mode" ]] || { echo 'No managed installation found; use stage.'; exit 1; }
@@ -118,7 +151,7 @@ upgrade)
   fi ;;
 stage|docker)
   command -v curl >/dev/null
-  [[ -f .env ]] && grep -q '^PROMETHEUS_URL=http' .env || { echo 'Create .env from .env.example and set PROMETHEUS_URL.'; exit 1; }
+  validate_release
   test -f dist/index.html
   test -f "$launch"
   test -f /home/kiosk/gamehendge/index.html
@@ -176,5 +209,5 @@ rollback)
   fi
   mv "$root" "$root.retired-$(date +%s)"
   echo 'Original launcher restored. Restart LightDM if switched.' ;;
-*) echo 'Choose stage (native Python), docker (Compose), upgrade (native), status, activate or rollback.'; exit 2 ;;
+*) echo 'Choose preflight, stage (native Python), docker (Compose), upgrade (native), status, activate or rollback.'; exit 2 ;;
 esac
