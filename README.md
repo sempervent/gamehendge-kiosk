@@ -46,7 +46,7 @@ Restart the graphical session after rollback if the launcher had been activated.
 
 The console shows targets, CPU, memory, load, network rates, storage, containers, home automation, AI host metrics, power sensors and alerts. Availability is assessed by scrape status and age. The storage view also checks embedded collector completion timestamps. Missing series remain unknown. SNMP uptime is agent uptime, and does not establish array or disk health. Container image-series counts and aggregated network rates are approximations. Power sensors are individual reported values, not an aggregate rack total. No external notifications are sent.
 
-Known limitation: when both combined and dedicated storage collector timestamps exist, a stale dedicated timestamp may mask a current combined collector. Verify which collector owns the readings before changing the freshness policy.
+Storage freshness follows the producer of each record. Pool, dataset and member rows from the dedicated ZFS inventory use that writer's timestamp. Disk SMART rows use the SMART writer timestamp when those metrics exist. A newer unrelated timestamp is not applied to another collector's measurements. Missing values stay unknown.
 
 ## Development
 
@@ -95,3 +95,7 @@ The SNMP storage helper now requests an unused local port for each test exporter
 ## Release 0.5.1
 
 The SNMP storage helper automatically probes QNAP Storage Manager, extended and legacy volume tables before falling back to HOST-RESOURCES-MIB. The console handles individual vendor volume names, sizes, free space and reported status. Older appliances may report formatted capacity strings; these are shown verbatim. The helper tests even an unchanged candidate, and never applies a configuration without complete volume data and uptime.
+
+## Release 0.5.2
+
+Storage inventory now keeps pool, dataset, RAID member and SMART disk identities on the collector that produced them. The optional ZFS helper publishes topology, dataset used space and member error counters. A separate SMART helper publishes disk health without sharing the ZFS timestamp. Historical checksum or CRC counters are shown as history while an online pool remains operationally healthy. Stale last-known values stay visible and are not treated as current health. Dataset available space is labeled as shared and is not summed.

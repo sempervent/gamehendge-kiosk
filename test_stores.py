@@ -288,3 +288,150 @@ def test_probe_fallback_preserves_original(tmp_path, monkeypatch, capsys):
     snmp.main()
     assert "Selected layout: extended" in capsys.readouterr().out
     assert config.read_text() == raw
+
+
+def test_zfs_status_parser_and_dataset_names():
+    from monitoring.zfs_inventory import parse_status
+
+    parsed = parse_status(
+        [
+            "  pool: tank",
+            " state: ONLINE",
+            "config:",
+            "",
+            "	NAME        STATE     READ WRITE CKSUM",
+            "	tank        ONLINE       0     0     0",
+            "	  raidz1-0  ONLINE       0     0     0",
+            "	    /dev/disk/by-id/wwn-aaa  ONLINE       0     0     4",
+            "	    /dev/disk/by-id/wwn-bbb  ONLINE       0     0     0",
+            "errors: No known data errors",
+            "  pool: vault",
+            " state: DEGRADED",
+            "config:",
+            "",
+            "	NAME        STATE     READ WRITE CKSUM",
+            "	vault       DEGRADED     0     0     0",
+            "	  mirror-0  DEGRADED     0     0     0",
+            "	    /dev/disk/by-id/wwn-ccc  ONLINE       0     0     0",
+            "	    /dev/disk/by-id/wwn-ddd  FAULTED      1     0     0",
+        ]
+    )
+    assert parsed["tank"]["topology"] == ["raidz1-0"]
+    assert [m["disk"] for m in parsed["tank"]["members"]] == ["wwn-aaa", "wwn-bbb"]
+    assert parsed["tank"]["members"][0]["checksum"] == "4"
+    assert parsed["vault"]["members"][1]["state"] == "FAULTED"
+
+
+def test_named_datasets_shared_available_and_zero_values():
+    t = dict(host="node", job="node-exporter")
+    rows = [
+        ("kioskAt", t, 2000),
+        ("live_state", dict(t, pool="tank", state="ONLINE"), 1),
+        ("live_size", dict(t, pool="tank"), 1000),
+        ("live_free", dict(t, pool="tank"), 0),
+        ("live_allocated", dict(t, pool="tank"), 1000),
+        ("live_available", dict(t, pool="tank", dataset="tank"), 0),
+        ("live_used", dict(t, pool="tank", dataset="tank"), 800),
+        ("live_available", dict(t, pool="tank", dataset="tank/data"), 0),
+        ("available", dict(t, pool="tank"), 50),
+    ]
+    items, _ = inventory_rows(rows, [t], "auto", 2001)
+    names = {(i["kind"], i["name"]): i for i in items}
+    assert ("Dataset", "Dataset") not in names
+    assert names[("Dataset", "tank")]["fields"]["available"] == 0
+    assert names[("Dataset", "tank/data")]["fields"]["available"] == 0
+    assert names[("Pool", "tank")]["fields"]["free"] == 0
+
+
+def test_multiple_pools_are_not_merged():
+    t = dict(host="node", job="node-exporter")
+    rows = [("kioskAt", t, 5000)]
+    for pool, size in (("tank", 100), ("vault", 400)):
+        rows.extend(
+            [
+                ("live_state", dict(t, pool=pool, state="ONLINE"), 1),
+                ("live_size", dict(t, pool=pool), size),
+                ("live_free", dict(t, pool=pool), size // 2),
+            ]
+        )
+    items, _ = inventory_rows(rows, [t], "auto", 5001)
+    pools = {i["name"]: i["fields"]["size"] for i in items if i["kind"] == "Pool"}
+    assert pools == {"tank": 100, "vault": 400}
+
+
+def test_fresh_pool_with_stale_smart_and_reverse():
+    t = dict(host="node", job="node-exporter")
+    rows = [
+        ("kioskAt", t, 9000),
+        ("storageAt", t, 1000),
+        ("live_state", dict(t, pool="tank", state="ONLINE"), 1),
+        ("smart", dict(t, disk="wwn-aaa"), 1),
+        ("collected", dict(t, disk="wwn-aaa"), 1),
+    ]
+    items, _ = inventory_rows(rows, [t], "auto", 9010)
+    by_kind = {i["kind"]: i for i in items}
+    assert by_kind["Pool"]["at"] == 9000
+    assert by_kind["Disk"]["at"] == 1000
+    rows = [
+        ("kioskAt", t, 1000),
+        ("kioskSmartAt", t, 9000),
+        ("live_state", dict(t, pool="tank", state="ONLINE"), 1),
+        ("live_smart", dict(t, disk="wwn-aaa"), 1),
+        ("live_collected", dict(t, disk="wwn-aaa"), 1),
+        ("smart", dict(t, disk="wwn-aaa"), 0),
+    ]
+    items, _ = inventory_rows(rows, [t], "auto", 9010)
+    disk = next(i for i in items if i["kind"] == "Disk")
+    pool = next(i for i in items if i["kind"] == "Pool")
+    assert disk["at"] == 9000 and disk["fields"]["smart"] == 1
+    assert pool["at"] == 1000
+
+
+def test_conflicting_timestamps_future_and_duplicate_producers():
+    t = dict(host="node", job="node-exporter")
+    rows = [
+        ("kioskAt", t, 50),
+        ("storageAt", t, 9000),
+        ("live_state", dict(t, pool="tank", state="ONLINE"), 1),
+        ("live_checksum", dict(t, pool="tank", disk="wwn-aaa"), 8),
+        ("checksum", dict(t, pool="tank", disk="wwn-aaa"), 8),
+        ("state", dict(t, pool="tank", state="ONLINE"), 1),
+        ("online", dict(t, pool="tank"), 1),
+    ]
+    items, _ = inventory_rows(rows, [t], "auto", 100)
+    member = next(i for i in items if i["kind"] == "Member")
+    pool = next(i for i in items if i["kind"] == "Pool")
+    assert member["source"] == "kioskAt" and member["at"] == 50
+    assert pool["source"] == "kioskAt"
+    future, _ = inventory_rows(
+        [
+            ("kioskAt", t, 5000),
+            ("live_state", dict(t, pool="tank", state="ONLINE"), 1),
+        ],
+        [t],
+        "auto",
+        100,
+    )
+    assert future[0]["at"] is None
+
+
+def test_missing_pool_metrics_and_partial_disks():
+    t = dict(host="node", job="node-exporter")
+    items, stats = inventory_rows(
+        [("smart", dict(t, disk="wwn-aaa"), 1), ("storageAt", t, 2000)],
+        [t],
+        "auto",
+        2001,
+    )
+    assert stats["storageAt"] == 2000
+    assert all(i["kind"] != "Pool" for i in items)
+    assert items[0]["fields"] == {"smart": 1}
+
+
+def test_checksum_increase_query_present():
+    from stores import queries
+
+    q = queries('{job="node-exporter"}')
+    assert q["checksumRise"].startswith("increase(")
+    assert "gamehendge_kiosk_device_checksum_errors" in q["live_checksumRise"]
+    assert q["live_members"].startswith("gamehendge_kiosk_pool_member_count")
