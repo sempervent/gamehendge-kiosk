@@ -43,6 +43,7 @@ groups = {
         cpu='100 * (1 - avg by(host)(rate(node_cpu_seconds_total{job="node-exporter",mode="idle"}[2m])))',
         ram=f"100 * (1 - node_memory_MemAvailable_bytes{node} / node_memory_MemTotal_bytes{node})",
         load="node_load1" + node,
+        cpus='count by(host)(node_cpu_seconds_total{job="node-exporter",mode="idle"})',
         boot="time() - node_boot_time_seconds" + node,
         temp="max by(host)(node_hwmon_temp_celsius" + node + ")",
     ),
@@ -191,7 +192,7 @@ def assemble(results, now):
     return dict(
         stores=items,
         at=now,
-        release="0.5.4",
+        release="0.6.0",
         zfsSource=os.getenv("ZFS_TIMESTAMP_SOURCE", "auto"),
         roles=roles,
         targets=targets,
@@ -218,4 +219,22 @@ def snapshot():
     with lock:
         if time.time() - cache.get("at", 0) >= 15:
             cache.update(refresh())
+            try:
+                import ops
+
+                cache["operations"] = ops.evaluate(cache)
+            except Exception as error:
+                logging.warning("operations unavailable: %s", error)
+                cache["operations"] = {
+                    "schema": "gamehendge.operations.v1",
+                    "engine": {"state": "failed", "error": str(error)},
+                    "assessment": "Intelligence evaluation failed",
+                    "counts": {},
+                    "queue": [],
+                    "incidents": [],
+                    "resources": [],
+                    "events": [],
+                    "forecasts": {},
+                    "limitations": ["Existing monitoring views remain available."],
+                }
         return cache.copy()

@@ -1,0 +1,35 @@
+{
+  "retentionDays": 90,
+  "capacity": {
+    "volume": {"advisory": 75, "warning": 85, "urgent": 90, "critical": 95},
+    "pool": {"advisory": 75, "warning": 85, "urgent": 90, "critical": 95},
+    "filesystem": {"advisory": 75, "warning": 85, "urgent": 90, "critical": 95},
+    "recoverHysteresis": 3,
+    "urgentFreeBytes": 53687091200,
+    "criticalFreeBytes": 10737418240
+  },
+  "freshness": {
+    "collectorSeconds": 900,
+    "forecastMinHours": 6,
+    "forecastMinSamples": 8
+  },
+  "smart": {
+    "temperatureWarning": 55,
+    "temperatureCritical": 60,
+    "powerOnHoursAdvisory": 50000
+  },
+  "compute": {
+    "memoryAvailableWarning": 10,
+    "memoryAvailableCritical": 5,
+    "loadPerCpuWarning": 2.0,
+    "cpuWarning": 90,
+    "temperatureWarning": 80
+  },
+  "expectedOffline": [],
+  "criticality": {
+    "storage-example": "high",
+    "nas-example": "high",
+    "monitor-example": "high"
+  },
+  "disabledRules": []
+}

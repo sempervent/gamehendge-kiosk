@@ -1,0 +1,753 @@
+{
+  "runbooks": [
+    {
+      "id": "RB.STORAGE.CAPACITY",
+      "title": "Storage capacity pressure",
+      "resourceTypes": [
+        "volume",
+        "pool",
+        "filesystem"
+      ],
+      "rules": [
+        "GH.CAP.VOLUME",
+        "GH.CAP.POOL",
+        "GH.CAP.FS",
+        "GH.QNAP.STATE"
+      ],
+      "description": "Investigate capacity pressure without deleting data.",
+      "preconditions": [
+        "Fresh capacity measurements exist"
+      ],
+      "privileges": "read-only operator",
+      "risk": "read-only",
+      "effort": "15-30 minutes",
+      "diagnostics": [
+        "Review utilization, available bytes and collector age in Storage.",
+        "Identify large datasets or shares before changing retention."
+      ],
+      "interpretation": "High percentage with large free space is less urgent than a small volume near exhaustion.",
+      "remediation": "Plan retention, snapshot or expansion work. Do not delete data as a first step.",
+      "sideEffects": "None for the diagnostic steps.",
+      "backups": "Confirm backup readiness before any later cleanup.",
+      "maintenance": "Required only for expansion or cleanup.",
+      "rollback": "No change is made by this runbook.",
+      "verification": "Utilization falls below the recovery threshold with fresh measurements.",
+      "escalation": "Free space continues to fall or writes fail.",
+      "references": [
+        "Storage view",
+        "Capacity forecast when history is sufficient"
+      ]
+    },
+    {
+      "id": "RB.ZFS.DEGRADED",
+      "title": "ZFS pool degraded",
+      "resourceTypes": [
+        "pool",
+        "disk"
+      ],
+      "rules": [
+        "GH.ZFS.POOL",
+        "GH.ZFS.MEMBER"
+      ],
+      "description": "A pool or member is not online. Redundancy may be reduced.",
+      "preconditions": [
+        "Fresh ZFS collector measurements"
+      ],
+      "privileges": "storage operator",
+      "risk": "read-only",
+      "diagnostics": [
+        "zpool status {pool}",
+        "zpool status -v {pool}"
+      ],
+      "interpretation": "DEGRADED means redundancy is reduced. FAULTED or UNAVAIL is a data-risk condition.",
+      "remediation": "Protect data first. Follow the site maintenance procedure before replacing devices.",
+      "sideEffects": "Replacement and resilver are service-affecting and are not started from the kiosk.",
+      "backups": "Verify backup readiness immediately.",
+      "maintenance": "Required for device replacement.",
+      "rollback": "Do not offline additional members.",
+      "verification": "Pool and members return to ONLINE.",
+      "escalation": "Additional member errors appear.",
+      "references": [
+        "ZFS inventory"
+      ]
+    },
+    {
+      "id": "RB.ZFS.ERRORS",
+      "title": "ZFS error counters",
+      "resourceTypes": [
+        "disk"
+      ],
+      "rules": [
+        "GH.ZFS.ERROR.RISE",
+        "GH.ZFS.ERROR.HIST"
+      ],
+      "description": "Distinguish increasing errors from historical counters.",
+      "privileges": "read-only operator",
+      "risk": "read-only",
+      "diagnostics": [
+        "zpool status -v {pool}",
+        "Compare the current counter with the previous collection."
+      ],
+      "interpretation": "A stable historical counter is not an active failure. An increasing counter needs investigation.",
+      "remediation": "Verify backups and inspect the device path. Do not clear counters from the kiosk.",
+      "verification": "Counters stop increasing.",
+      "escalation": "Pool state leaves ONLINE.",
+      "references": [
+        "Member drill-down"
+      ],
+      "preconditions": [
+        "Fresh measurements for the affected resource"
+      ],
+      "sideEffects": "Diagnostic steps make no change.",
+      "backups": "Confirm backup readiness before any later maintenance.",
+      "maintenance": "Required only if a later change is approved.",
+      "rollback": "No change is made by the diagnostic steps."
+    },
+    {
+      "id": "RB.SMART.HEALTH",
+      "title": "SMART health failure",
+      "resourceTypes": [
+        "disk"
+      ],
+      "rules": [
+        "GH.SMART.HEALTH",
+        "GH.SMART.MEDIA",
+        "GH.SMART.AGE"
+      ],
+      "description": "SMART overall health or media counters require inspection.",
+      "privileges": "storage operator",
+      "risk": "read-only",
+      "diagnostics": [
+        "smartctl -H /dev/disk/by-id/{disk}",
+        "smartctl -A /dev/disk/by-id/{disk}"
+      ],
+      "interpretation": "Pending or uncorrectable sectors are media evidence. Age is a planning signal.",
+      "remediation": "Confirm backups and follow the replacement procedure if health failed.",
+      "verification": "SMART health passes and media counters are stable.",
+      "escalation": "Read errors or pool degradation appear.",
+      "references": [
+        "SMART inventory"
+      ],
+      "preconditions": [
+        "Fresh measurements for the affected resource"
+      ],
+      "sideEffects": "Diagnostic steps make no change.",
+      "backups": "Confirm backup readiness before any later maintenance.",
+      "maintenance": "Required only if a later change is approved.",
+      "rollback": "No change is made by the diagnostic steps."
+    },
+    {
+      "id": "RB.SMART.CRC",
+      "title": "SATA CRC errors",
+      "resourceTypes": [
+        "disk"
+      ],
+      "rules": [
+        "GH.SMART.CRC"
+      ],
+      "description": "CRC errors are transport evidence.",
+      "privileges": "storage operator",
+      "risk": "read-only",
+      "diagnostics": [
+        "smartctl -A /dev/disk/by-id/{disk}",
+        "Inspect the cable and backplane path during a maintenance window."
+      ],
+      "interpretation": "CRC errors do not prove disk media failure.",
+      "remediation": "Inspect cabling. Replace the disk only if independent media evidence exists.",
+      "verification": "CRC counter stops increasing.",
+      "escalation": "ZFS checksum errors begin to rise.",
+      "references": [
+        "SMART CRC counter"
+      ],
+      "preconditions": [
+        "Fresh measurements for the affected resource"
+      ],
+      "sideEffects": "Diagnostic steps make no change.",
+      "backups": "Confirm backup readiness before any later maintenance.",
+      "maintenance": "Required only if a later change is approved.",
+      "rollback": "No change is made by the diagnostic steps."
+    },
+    {
+      "id": "RB.DISK.TEMP",
+      "title": "Disk temperature elevated",
+      "resourceTypes": [
+        "disk",
+        "host"
+      ],
+      "rules": [
+        "GH.SMART.TEMP",
+        "GH.HOST.TEMP"
+      ],
+      "description": "Temperature is above the configured warning threshold.",
+      "privileges": "read-only operator",
+      "risk": "read-only",
+      "diagnostics": [
+        "Compare current temperature with recent collections.",
+        "Check chassis airflow."
+      ],
+      "remediation": "Restore cooling. Do not power off storage without a maintenance plan.",
+      "verification": "Temperature returns below the warning threshold.",
+      "escalation": "Temperature continues to rise.",
+      "references": [
+        "SMART temperature"
+      ],
+      "preconditions": [
+        "Fresh measurements for the affected resource"
+      ],
+      "interpretation": "Use the incident evidence. Do not treat missing telemetry as healthy.",
+      "sideEffects": "Diagnostic steps make no change.",
+      "backups": "Confirm backup readiness before any later maintenance.",
+      "maintenance": "Required only if a later change is approved.",
+      "rollback": "No change is made by the diagnostic steps."
+    },
+    {
+      "id": "RB.STORAGE.COLLECTOR",
+      "title": "Storage collector stale",
+      "resourceTypes": [
+        "collector"
+      ],
+      "rules": [
+        "GH.MON.COLLECTOR",
+        "GH.MON.WRITER"
+      ],
+      "description": "The exporter is reachable but collector completion has stopped.",
+      "privileges": "monitor operator",
+      "risk": "read-only",
+      "diagnostics": [
+        "systemctl status gamehendge-kiosk-zfs.timer",
+        "systemctl status gamehendge-kiosk-smart.timer",
+        "Compare textfile timestamps with Prometheus values."
+      ],
+      "interpretation": "Stale collector data is not a disk failure.",
+      "remediation": "Repair the collector timer or service. Do not replace hardware from this finding alone.",
+      "verification": "Collector completion timestamp advances.",
+      "escalation": "Pool measurements disappear.",
+      "references": [
+        "Scrapes view"
+      ],
+      "preconditions": [
+        "Fresh measurements for the affected resource"
+      ],
+      "sideEffects": "Diagnostic steps make no change.",
+      "backups": "Confirm backup readiness before any later maintenance.",
+      "maintenance": "Required only if a later change is approved.",
+      "rollback": "No change is made by the diagnostic steps."
+    },
+    {
+      "id": "RB.MONITOR.TARGET",
+      "title": "Prometheus target unavailable",
+      "resourceTypes": [
+        "target"
+      ],
+      "rules": [
+        "GH.MON.TARGET",
+        "GH.MON.QUERY"
+      ],
+      "description": "A scrape target is down, stale or missing.",
+      "privileges": "monitor operator",
+      "risk": "read-only",
+      "diagnostics": [
+        "Inspect the Prometheus target.",
+        "Check exporter process state on {host}."
+      ],
+      "interpretation": "An unreachable exporter does not establish hardware failure.",
+      "verification": "Target returns to up.",
+      "escalation": "Dependent services also disappear.",
+      "references": [
+        "Services view"
+      ],
+      "preconditions": [
+        "Fresh measurements for the affected resource"
+      ],
+      "remediation": "Follow the recommended operator action. Do not execute changes from the kiosk.",
+      "sideEffects": "Diagnostic steps make no change.",
+      "backups": "Confirm backup readiness before any later maintenance.",
+      "maintenance": "Required only if a later change is approved.",
+      "rollback": "No change is made by the diagnostic steps."
+    },
+    {
+      "id": "RB.MONITOR.TEXTFILE",
+      "title": "Textfile collector error",
+      "resourceTypes": [
+        "collector"
+      ],
+      "rules": [
+        "GH.MON.TEXTFILE"
+      ],
+      "description": "Node exporter could not read a textfile.",
+      "privileges": "monitor operator",
+      "risk": "read-only",
+      "diagnostics": [
+        "Check textfile ownership and permissions on {host}."
+      ],
+      "verification": "node_textfile_scrape_error returns to 0.",
+      "escalation": "Security or storage evidence disappears.",
+      "references": [
+        "Security view"
+      ],
+      "preconditions": [
+        "Fresh measurements for the affected resource"
+      ],
+      "interpretation": "Use the incident evidence. Do not treat missing telemetry as healthy.",
+      "remediation": "Follow the recommended operator action. Do not execute changes from the kiosk.",
+      "sideEffects": "Diagnostic steps make no change.",
+      "backups": "Confirm backup readiness before any later maintenance.",
+      "maintenance": "Required only if a later change is approved.",
+      "rollback": "No change is made by the diagnostic steps."
+    },
+    {
+      "id": "RB.HOST.UNREACHABLE",
+      "title": "Host unreachable",
+      "resourceTypes": [
+        "host"
+      ],
+      "rules": [
+        "GH.MON.TARGET"
+      ],
+      "description": "A host exporter is not reporting.",
+      "privileges": "operator",
+      "risk": "read-only",
+      "diagnostics": [
+        "Confirm power and network path for {host}."
+      ],
+      "verification": "Host exporter returns.",
+      "escalation": "The host is a storage or monitor role.",
+      "references": [
+        "Hosts view"
+      ],
+      "preconditions": [
+        "Fresh measurements for the affected resource"
+      ],
+      "interpretation": "Use the incident evidence. Do not treat missing telemetry as healthy.",
+      "remediation": "Follow the recommended operator action. Do not execute changes from the kiosk.",
+      "sideEffects": "Diagnostic steps make no change.",
+      "backups": "Confirm backup readiness before any later maintenance.",
+      "maintenance": "Required only if a later change is approved.",
+      "rollback": "No change is made by the diagnostic steps."
+    },
+    {
+      "id": "RB.COMPUTE.CPU",
+      "title": "Sustained CPU saturation",
+      "resourceTypes": [
+        "host"
+      ],
+      "rules": [
+        "GH.HOST.LOAD"
+      ],
+      "description": "Load and CPU utilization are both elevated.",
+      "privileges": "read-only operator",
+      "risk": "read-only",
+      "diagnostics": [
+        "Identify busy processes or containers on {host}."
+      ],
+      "interpretation": "High CPU without load or service impact is not treated as an incident.",
+      "verification": "Load per CPU and utilization fall.",
+      "escalation": "Services fail or latency rises.",
+      "references": [
+        "Compute view"
+      ],
+      "preconditions": [
+        "Fresh measurements for the affected resource"
+      ],
+      "remediation": "Follow the recommended operator action. Do not execute changes from the kiosk.",
+      "sideEffects": "Diagnostic steps make no change.",
+      "backups": "Confirm backup readiness before any later maintenance.",
+      "maintenance": "Required only if a later change is approved.",
+      "rollback": "No change is made by the diagnostic steps."
+    },
+    {
+      "id": "RB.COMPUTE.MEMORY",
+      "title": "Memory pressure",
+      "resourceTypes": [
+        "host"
+      ],
+      "rules": [
+        "GH.HOST.MEM"
+      ],
+      "description": "Available memory is low.",
+      "privileges": "read-only operator",
+      "risk": "read-only",
+      "diagnostics": [
+        "Inspect available memory and memory-heavy services on {host}."
+      ],
+      "interpretation": "Low free memory with healthy available memory is usually cache.",
+      "verification": "Available memory recovers.",
+      "escalation": "OOM kills appear.",
+      "references": [
+        "Compute view"
+      ],
+      "preconditions": [
+        "Fresh measurements for the affected resource"
+      ],
+      "remediation": "Follow the recommended operator action. Do not execute changes from the kiosk.",
+      "sideEffects": "Diagnostic steps make no change.",
+      "backups": "Confirm backup readiness before any later maintenance.",
+      "maintenance": "Required only if a later change is approved.",
+      "rollback": "No change is made by the diagnostic steps."
+    },
+    {
+      "id": "RB.COMPUTE.OOM",
+      "title": "OOM events",
+      "resourceTypes": [
+        "host"
+      ],
+      "rules": [
+        "GH.HOST.OOM"
+      ],
+      "description": "The kernel killed a process for memory.",
+      "privileges": "operator",
+      "risk": "read-only",
+      "diagnostics": [
+        "Inspect kernel logs for OOM events on {host}."
+      ],
+      "verification": "No new OOM kills occur.",
+      "escalation": "Critical services restart repeatedly.",
+      "references": [
+        "Resilience view"
+      ],
+      "preconditions": [
+        "Fresh measurements for the affected resource"
+      ],
+      "interpretation": "Use the incident evidence. Do not treat missing telemetry as healthy.",
+      "remediation": "Follow the recommended operator action. Do not execute changes from the kiosk.",
+      "sideEffects": "Diagnostic steps make no change.",
+      "backups": "Confirm backup readiness before any later maintenance.",
+      "maintenance": "Required only if a later change is approved.",
+      "rollback": "No change is made by the diagnostic steps."
+    },
+    {
+      "id": "RB.FS.READONLY",
+      "title": "Filesystem read-only",
+      "resourceTypes": [
+        "filesystem"
+      ],
+      "rules": [
+        "GH.HOST.READONLY"
+      ],
+      "description": "A filesystem remounted read-only.",
+      "privileges": "operator",
+      "risk": "read-only",
+      "diagnostics": [
+        "Inspect kernel logs and filesystem health on {host}."
+      ],
+      "verification": "Filesystem is writable.",
+      "escalation": "Root filesystem is affected.",
+      "references": [
+        "Resilience view"
+      ],
+      "preconditions": [
+        "Fresh measurements for the affected resource"
+      ],
+      "interpretation": "Use the incident evidence. Do not treat missing telemetry as healthy.",
+      "remediation": "Follow the recommended operator action. Do not execute changes from the kiosk.",
+      "sideEffects": "Diagnostic steps make no change.",
+      "backups": "Confirm backup readiness before any later maintenance.",
+      "maintenance": "Required only if a later change is approved.",
+      "rollback": "No change is made by the diagnostic steps."
+    },
+    {
+      "id": "RB.CONTAINER.PRESSURE",
+      "title": "Container resource pressure",
+      "resourceTypes": [
+        "container"
+      ],
+      "rules": [
+        "GH.CTR.PRESSURE"
+      ],
+      "description": "Container memory or CPU pressure is elevated.",
+      "privileges": "read-only operator",
+      "risk": "read-only",
+      "diagnostics": [
+        "Compare container working set with host memory."
+      ],
+      "verification": "Container pressure falls.",
+      "escalation": "Host memory pressure appears.",
+      "references": [
+        "Containers view"
+      ],
+      "preconditions": [
+        "Fresh measurements for the affected resource"
+      ],
+      "interpretation": "Use the incident evidence. Do not treat missing telemetry as healthy.",
+      "remediation": "Follow the recommended operator action. Do not execute changes from the kiosk.",
+      "sideEffects": "Diagnostic steps make no change.",
+      "backups": "Confirm backup readiness before any later maintenance.",
+      "maintenance": "Required only if a later change is approved.",
+      "rollback": "No change is made by the diagnostic steps."
+    },
+    {
+      "id": "RB.SERVICE.UNAVAILABLE",
+      "title": "Expected service unavailable",
+      "resourceTypes": [
+        "service"
+      ],
+      "rules": [
+        "GH.IOT.ENTITY"
+      ],
+      "description": "A monitored service reports unavailable entities or health.",
+      "privileges": "operator",
+      "risk": "read-only",
+      "diagnostics": [
+        "Inspect the service UI and host scrape state."
+      ],
+      "verification": "Availability recovers.",
+      "escalation": "The host itself is down.",
+      "references": [
+        "IoT view"
+      ],
+      "preconditions": [
+        "Fresh measurements for the affected resource"
+      ],
+      "interpretation": "Use the incident evidence. Do not treat missing telemetry as healthy.",
+      "remediation": "Follow the recommended operator action. Do not execute changes from the kiosk.",
+      "sideEffects": "Diagnostic steps make no change.",
+      "backups": "Confirm backup readiness before any later maintenance.",
+      "maintenance": "Required only if a later change is approved.",
+      "rollback": "No change is made by the diagnostic steps."
+    },
+    {
+      "id": "RB.NETWORK.ERRORS",
+      "title": "Network interface errors",
+      "resourceTypes": [
+        "host"
+      ],
+      "rules": [
+        "GH.NET.ERR"
+      ],
+      "description": "Interface error counters increased.",
+      "privileges": "operator",
+      "risk": "read-only",
+      "diagnostics": [
+        "Inspect interface error counters on {host}."
+      ],
+      "verification": "Error counters stop increasing.",
+      "escalation": "Packet loss affects storage or monitoring.",
+      "references": [
+        "Network view"
+      ],
+      "preconditions": [
+        "Fresh measurements for the affected resource"
+      ],
+      "interpretation": "Use the incident evidence. Do not treat missing telemetry as healthy.",
+      "remediation": "Follow the recommended operator action. Do not execute changes from the kiosk.",
+      "sideEffects": "Diagnostic steps make no change.",
+      "backups": "Confirm backup readiness before any later maintenance.",
+      "maintenance": "Required only if a later change is approved.",
+      "rollback": "No change is made by the diagnostic steps."
+    },
+    {
+      "id": "RB.NETWORK.DNS",
+      "title": "DNS availability failure",
+      "resourceTypes": [
+        "service"
+      ],
+      "rules": [
+        "GH.NET.DNS"
+      ],
+      "description": "DNS service telemetry is unavailable or failing.",
+      "privileges": "operator",
+      "risk": "read-only",
+      "diagnostics": [
+        "Check the DNS host exporter and service process."
+      ],
+      "verification": "DNS service measurements return.",
+      "escalation": "Multiple hosts lose name resolution.",
+      "references": [
+        "Services view"
+      ],
+      "preconditions": [
+        "Fresh measurements for the affected resource"
+      ],
+      "interpretation": "Use the incident evidence. Do not treat missing telemetry as healthy.",
+      "remediation": "Follow the recommended operator action. Do not execute changes from the kiosk.",
+      "sideEffects": "Diagnostic steps make no change.",
+      "backups": "Confirm backup readiness before any later maintenance.",
+      "maintenance": "Required only if a later change is approved.",
+      "rollback": "No change is made by the diagnostic steps."
+    },
+    {
+      "id": "RB.SECURITY.SSH",
+      "title": "SSH authentication failure burst",
+      "resourceTypes": [
+        "host"
+      ],
+      "rules": [
+        "GH.SEC.SSH"
+      ],
+      "description": "SSH failures increased or the evidence collector is missing.",
+      "privileges": "security operator",
+      "risk": "read-only",
+      "diagnostics": [
+        "Review authentication logs on {host} without copying secrets to the kiosk."
+      ],
+      "interpretation": "Failed logins do not prove compromise.",
+      "verification": "Failure rate falls and the collector is fresh.",
+      "escalation": "Unexpected successful logins appear.",
+      "references": [
+        "Security view"
+      ],
+      "preconditions": [
+        "Fresh measurements for the affected resource"
+      ],
+      "remediation": "Follow the recommended operator action. Do not execute changes from the kiosk.",
+      "sideEffects": "Diagnostic steps make no change.",
+      "backups": "Confirm backup readiness before any later maintenance.",
+      "maintenance": "Required only if a later change is approved.",
+      "rollback": "No change is made by the diagnostic steps."
+    },
+    {
+      "id": "RB.BACKUP.OVERDUE",
+      "title": "Backup overdue",
+      "resourceTypes": [
+        "host"
+      ],
+      "rules": [
+        "GH.BKP.OVERDUE",
+        "GH.BKP.EVIDENCE"
+      ],
+      "description": "Backup completion is overdue or unmeasured.",
+      "privileges": "operator",
+      "risk": "read-only",
+      "diagnostics": [
+        "Inspect backup job logs. RAID is not a backup."
+      ],
+      "verification": "A fresh backup completion timestamp appears.",
+      "escalation": "Storage health is also degraded.",
+      "references": [
+        "Recovery view"
+      ],
+      "preconditions": [
+        "Fresh measurements for the affected resource"
+      ],
+      "interpretation": "Use the incident evidence. Do not treat missing telemetry as healthy.",
+      "remediation": "Follow the recommended operator action. Do not execute changes from the kiosk.",
+      "sideEffects": "Diagnostic steps make no change.",
+      "backups": "Confirm backup readiness before any later maintenance.",
+      "maintenance": "Required only if a later change is approved.",
+      "rollback": "No change is made by the diagnostic steps."
+    },
+    {
+      "id": "RB.BACKUP.RESTORE",
+      "title": "Restore verification overdue",
+      "resourceTypes": [
+        "host"
+      ],
+      "rules": [
+        "GH.BKP.RESTORE"
+      ],
+      "description": "Restore testing is overdue or unmeasured.",
+      "privileges": "operator",
+      "risk": "read-only",
+      "diagnostics": [
+        "Confirm the last restore test record."
+      ],
+      "verification": "A restore verification timestamp appears.",
+      "escalation": "Backup evidence is also missing.",
+      "references": [
+        "Recovery view"
+      ],
+      "preconditions": [
+        "Fresh measurements for the affected resource"
+      ],
+      "interpretation": "Use the incident evidence. Do not treat missing telemetry as healthy.",
+      "remediation": "Follow the recommended operator action. Do not execute changes from the kiosk.",
+      "sideEffects": "Diagnostic steps make no change.",
+      "backups": "Confirm backup readiness before any later maintenance.",
+      "maintenance": "Required only if a later change is approved.",
+      "rollback": "No change is made by the diagnostic steps."
+    },
+    {
+      "id": "RB.MONITOR.COVERAGE",
+      "title": "Monitoring coverage missing",
+      "resourceTypes": [
+        "collector",
+        "service"
+      ],
+      "rules": [
+        "GH.AI.COVERAGE",
+        "GH.QNAP.COVERAGE"
+      ],
+      "description": "Expected telemetry is absent.",
+      "privileges": "monitor operator",
+      "risk": "read-only",
+      "diagnostics": [
+        "Compare expected collectors with live metric families."
+      ],
+      "verification": "The missing measurements appear.",
+      "escalation": "A critical resource has no health signal.",
+      "references": [
+        "Scrapes view"
+      ],
+      "preconditions": [
+        "Fresh measurements for the affected resource"
+      ],
+      "interpretation": "Use the incident evidence. Do not treat missing telemetry as healthy.",
+      "remediation": "Follow the recommended operator action. Do not execute changes from the kiosk.",
+      "sideEffects": "Diagnostic steps make no change.",
+      "backups": "Confirm backup readiness before any later maintenance.",
+      "maintenance": "Required only if a later change is approved.",
+      "rollback": "No change is made by the diagnostic steps."
+    },
+    {
+      "id": "RB.HOST.CLOCK",
+      "title": "Clock synchronization failure",
+      "resourceTypes": [
+        "host"
+      ],
+      "rules": [
+        "GH.HOST.CLOCK"
+      ],
+      "description": "Host clock is unsynchronized.",
+      "privileges": "operator",
+      "risk": "read-only",
+      "diagnostics": [
+        "Check time synchronization on {host}."
+      ],
+      "verification": "Clock sync status returns to healthy.",
+      "escalation": "Certificate or log correlation is affected.",
+      "references": [
+        "Security view"
+      ],
+      "preconditions": [
+        "Fresh measurements for the affected resource"
+      ],
+      "interpretation": "Use the incident evidence. Do not treat missing telemetry as healthy.",
+      "remediation": "Follow the recommended operator action. Do not execute changes from the kiosk.",
+      "sideEffects": "Diagnostic steps make no change.",
+      "backups": "Confirm backup readiness before any later maintenance.",
+      "maintenance": "Required only if a later change is approved.",
+      "rollback": "No change is made by the diagnostic steps."
+    },
+    {
+      "id": "RB.QNAP.COVERAGE",
+      "title": "QNAP RAID telemetry unavailable",
+      "resourceTypes": [
+        "appliance"
+      ],
+      "rules": [
+        "GH.QNAP.COVERAGE"
+      ],
+      "description": "The NAS is reachable but RAID or disk tables are absent.",
+      "privileges": "storage operator",
+      "risk": "read-only",
+      "diagnostics": [
+        "Compare the appliance MIB with the SNMP helper tables.",
+        "Do not disable SNMPv3."
+      ],
+      "interpretation": "Successful volume collection does not establish healthy RAID.",
+      "verification": "RAID and disk measurements appear.",
+      "escalation": "Volume state is WARNING or capacity is urgent.",
+      "references": [
+        "Storage view"
+      ],
+      "preconditions": [
+        "Fresh measurements for the affected resource"
+      ],
+      "remediation": "Follow the recommended operator action. Do not execute changes from the kiosk.",
+      "sideEffects": "Diagnostic steps make no change.",
+      "backups": "Confirm backup readiness before any later maintenance.",
+      "maintenance": "Required only if a later change is approved.",
+      "rollback": "No change is made by the diagnostic steps."
+    }
+  ]
+}

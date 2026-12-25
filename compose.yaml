@@ -9,9 +9,14 @@ services:
     env_file: .env
     environment:
       PYTHONDONTWRITEBYTECODE: "1"
+      INCIDENT_DB: /var/lib/gamehendge-console/incidents.sqlite
+    volumes:
+      - console-state:/var/lib/gamehendge-console
     ports: ["127.0.0.1:8787:8080"]
     healthcheck:
       test: ["CMD","python","-c","import urllib.request;urllib.request.urlopen('http://127.0.0.1:8080/healthz',timeout=3)"]
       interval: 15s
       timeout: 5s
       retries: 4
+volumes:
+  console-state:
