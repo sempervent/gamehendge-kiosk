@@ -1,3 +1,4 @@
 site_name: Gamehendge Console
 nav:
   - Console: index.md
+  - Operations: operations.md

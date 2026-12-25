@@ -1,0 +1,27 @@
+groups:
+  - name: kiosk-host-protection
+    rules:
+      - alert: SSHFailureBurst
+        expr: (gamehendge_ssh_failures_15m{job="node-exporter"} >= 5) and on(job,instance) (time() - gamehendge_auth_last_success_seconds{job="node-exporter"} < 300) and on(job,instance) (up{job="node-exporter"} == 1)
+        labels: {severity: warning}
+        annotations:
+          summary: 'Review recent SSH failures on {{ $labels.host }}'
+      - alert: SSHCollectorStale
+        expr: time() - gamehendge_auth_last_success_seconds{job="node-exporter"} > 300
+        for: 2m
+        labels: {severity: warning}
+      - alert: NodeTextfileError
+        expr: node_textfile_scrape_error{job="node-exporter"} == 1
+        for: 2m
+        labels: {severity: warning}
+      - alert: RootFilesystemReadOnly
+        expr: node_filesystem_readonly{job="node-exporter",mountpoint="/"} == 1
+        for: 2m
+        labels: {severity: critical}
+      - alert: BackupEvidenceOverdue
+        expr: time() - gamehendge_backup_last_success_seconds{job="node-exporter"} > 36 * 3600
+        for: 10m
+        labels: {severity: warning}
+      - alert: RestoreVerificationOverdue
+        expr: time() - gamehendge_restore_last_verified_seconds{job="node-exporter"} > 90 * 86400
+        labels: {severity: warning}

@@ -1,0 +1,80 @@
+# Operations and security coverage
+
+## Deploy and verify
+
+From an existing native clone, run git pull --ff-only, then sudo bash manage.sh upgrade. This preserves your current launcher and reads the private .env in the checkout. Reload Chromium. The legacy /healthz console field stays at 0.1.0 for older startup scripts. Use /api/status for the application release.
+
+    curl -fsS http://127.0.0.1:8787/api/status | python3 -c '
+    import json,sys
+    d=json.load(sys.stdin)
+    print(d["release"],d["errors"],d["zfsSource"])
+    for t in d["targets"]:
+        if t["job"]=="node-exporter":
+            print(t["host"],t["state"],sorted(d["stats"].get(t["host"],{})))
+    print("Storage",d["stats"].get("storage",{}))'
+
+Check the three header shortcuts, wrap the navigation in both directions, and scroll long alert lists. At 1280 × 400 check the last row of each host view. Validate a few values against Prometheus and the host. If the backend is unavailable, readings should disappear and recover on reconnect. The new header shows the age of the local snapshot. The Services page shows individual scrape age. Keep clocks synchronized.
+
+## Interpret before acting
+
+Security counts five fields for each configured Linux node. The numerator counts reported values even when concerning. Missing values remain unknown. The panel is a triage tool. It cannot establish that a host is uncompromised.
+
+|Signal|Meaning and next check|
+|---|---|
+|APT|Sum of apt_upgrades_pending across reported series. Check source labels for overlapping counts and verify package-list freshness locally. General update backlog includes non-security updates.|
+|Reboot|node_reboot_required. If missing, check whether the installed collector only emits positive results.|
+|Clock|node_timex_sync_status. Check time synchronization before comparing hosts or interpreting log timelines.|
+|Textfile|node_textfile_scrape_error. A zero means no reported read/parse error. It cannot identify an obsolete but valid file.|
+|SSH|Matching failed and accepted messages in a rolling 15-minute window. Five failed messages warrant review. Compare with normal activity and successful sessions locally. Never sum overlapping windows.|
+|Resilience|Review read-only root, less than 10% root space, failed services, OOM kills and network errors over one hour, and conntrack at or above 85%. Counter increases are estimates. Investigate before attributing a problem to abuse.|
+|Recovery|Check successful job age and verified restore age separately. Defaults assume backup within 36 hours and verified restore within 90 days. Missing evidence remains incomplete. Use your own recovery requirements.|
+
+No host-specific identifiers are needed in source control. Keep the API on loopback. The local display can reveal internal labels. Keep it in a trusted physical location.
+
+## Optional SSH collection
+
+Pilot on one systemd host running Node Exporter with an explicit textfile directory. Review monitoring/install.sh and evidence.py first. Use a trusted copy of the repository. Run on the monitored host, independently of the kiosk service.
+
+    sudo bash monitoring/install.sh
+    systemctl list-timers gamehendge-auth.timer
+    sudo journalctl -u gamehendge-auth.service -n 12 --no-pager
+
+The installer discovers one explicit exporter directory, installs the helper and a two-minute systemd timer, and performs an initial run. It does not modify the exporter, SSH service or firewall. The service reads the system journal as root and writes only aggregate counts and a timestamp. It requires an active SSH unit or socket and at least 15 minutes of uptime and journal history. A young journal can cause the initial command to exit unsuccessfully. The timer remains installed. Investigate unexpected errors before expanding deployment.
+
+The collector matches standard English OpenSSH Failed/Accepted messages from sshd, sshd-session and sshd-auth. Confirm the journal actually receives those messages on this OS by comparing an ordinary known successful SSH session with the next sample. No log messages, users or client addresses are exported. Rotation, forwarding, filtering and nonstandard authentication can make these counts incomplete. They do not cover application, VPN or NAS logins. A sample older than five minutes is hidden.
+
+Verify in Prometheus after a scrape:
+
+    gamehendge_ssh_failures_15m
+    gamehendge_ssh_accepted_15m
+    time() - gamehendge_auth_last_success_seconds
+
+To retire the timer, run sudo bash monitoring/install.sh remove. The helper and files are retained for backup jobs. Remove gamehendge_auth.prom from the confirmed exporter directory if retiring this feed permanently.
+
+## Recovery evidence
+
+Use sudo bash monitoring/install.sh hooks on a host needing only the helper. The installer prints the actual exporter directory. Pass that directory as an absolute path in the job environment. The helper records an event when invoked. It performs no backups and checks no data itself.
+
+Only append the following to a job's success branch after its backup has completed and been validated:
+
+    /usr/local/lib/gamehendge/evidence.py backup "$TEXTFILE_DIR"
+
+Only after restoring data into an isolated destination and verifying usable content, run:
+
+    /usr/local/lib/gamehendge/evidence.py restore "$TEXTFILE_DIR"
+
+Never schedule the evidence commands unconditionally. Use one host-level completion per operation after all required datasets pass. Record the tested dataset, recovery time, integrity check and operator in the backup log. Keep independent off-host evidence because a compromised machine can modify its local textfiles.
+
+## Optional Prometheus evaluation
+
+Copy monitoring/rules.yml to the monitoring server, review the thresholds and check it with the installed promtool before applying. Use a filename outside the watched rules glob while staging. Confirm the active rule_files glob first. Back up any existing file before replacement. Validate the entire Prometheus configuration and reload only after both checks succeed. Verify the new group in /rules and check the configured notification receiver with a planned test. To roll back, restore the previous rules, validate and reload again.
+
+Rules cover SSH bursts, stale SSH evidence, textfile errors, read-only root, and overdue recovery evidence. Series that have never existed or disappeared entirely require an explicit expected-source inventory for absent-series alerts. The console exposes gaps even without those rules. Prometheus alerts may overlap local checks. Counts are findings, not incident counts. Test off-host notification delivery independently of the kiosk.
+
+## Storage ownership
+
+Inspect the actual exporter directory and storage timer. Compare both embedded time values against time() in Prometheus. Do not use scrape time as proof of collection. If one combined file owns both ZFS and SMART, set ZFS_TIMESTAMP_SOURCE=combined in the private .env before upgrading. If a separate ZFS job owns pool data choose dedicated. Auto prefers the dedicated timestamp when present. A truly stale source must be repaired at the writer. The console suppresses storage values after 15 minutes. Dataset availability and raw pool free space can differ.
+
+## Further coverage
+
+Prioritize a separate monitoring heartbeat and alert-delivery test. Next add supported security-update classification and source age per OS, administrative changes and remote access events from the gateway and identity providers, then TLS expiry and external availability for owned services. Collect explicit successful and failed backup jobs and per-dataset restore results. Keep raw logs in an access-controlled logging system and send low-cardinality aggregates to Prometheus. Review collector coverage after each new host and test restore and alert delivery on a recurring schedule. Remove retired hosts, collectors, rules and private inventory entries together.

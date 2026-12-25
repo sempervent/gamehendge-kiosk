@@ -9,11 +9,18 @@ from urllib.request import Request, urlopen
 
 BASE = Path(__file__).resolve().parent
 PROM = os.getenv("PROMETHEUS_URL", "http://127.0.0.1:9090").rstrip("/")
-inventory = json.loads(os.getenv("TARGET_INVENTORY") or (BASE / "inventory.yaml").read_text())
-roles = {key: key+"-example" for key in ("monitor", "automation", "storage", "nas", "secondary", "ai")}
+inventory = json.loads(
+    os.getenv("TARGET_INVENTORY") or (BASE / "inventory.yaml").read_text()
+)
+roles = {
+    key: key + "-example"
+    for key in ("monitor", "automation", "storage", "nas", "secondary", "ai")
+}
 roles.update(json.loads(os.getenv("HOST_ROLES", "{}")))
+
+
 def selector(job, host):
-    return '{job='+json.dumps(job)+',host='+json.dumps(host)+'}'
+    return "{job=" + json.dumps(job) + ",host=" + json.dumps(host) + "}"
 
 
 lock = threading.Lock()
@@ -21,9 +28,9 @@ cache = {}
 node = '{job="node-exporter"}'
 net = '{job="node-exporter",device!~"lo|veth.*|docker.*|br-.*|virbr.*|cni.*|flannel.*"}'
 cad = '{job="cadvisor",image!=""}'
-nas = selector('qnap', roles['nas'])
-ha = selector('homeassistant', roles['automation'])
-disk = selector('node-exporter', roles['storage'])
+nas = selector("qnap", roles["nas"])
+ha = selector("homeassistant", roles["automation"])
+disk = selector("node-exporter", roles["storage"])
 groups = {
     "targets": dict(
         up="up",
@@ -46,6 +53,33 @@ groups = {
         + "[2m])) * 8 / 1e6"
         for key, name in [("rx", "receive"), ("tx", "transmit")]
     },
+    "security": dict(
+        updates="sum by(host)(apt_upgrades_pending" + node + ")",
+        reboot="max by(host)(node_reboot_required" + node + ")",
+        clock="min by(host)(node_timex_sync_status" + node + ")",
+        fileError="max by(host)(node_textfile_scrape_error" + node + ")",
+        authAt="min by(host)(gamehendge_auth_last_success_seconds" + node + ")",
+        authFails="sum by(host)(gamehendge_ssh_failures_15m" + node + ")",
+        authAccepted="sum by(host)(gamehendge_ssh_accepted_15m" + node + ")",
+        backupAt="min by(host)(gamehendge_backup_last_success_seconds" + node + ")",
+        restoreAt="min by(host)(gamehendge_restore_last_verified_seconds" + node + ")",
+    ),
+    "resilience": dict(
+        freeRoot='min by(host)(100 * node_filesystem_avail_bytes{job="node-exporter",mountpoint="/"} / node_filesystem_size_bytes{job="node-exporter",mountpoint="/"})',
+        readonly='max by(host)(node_filesystem_readonly{job="node-exporter",mountpoint="/"})',
+        oom="sum by(host)(increase(node_vmstat_oom_kill" + node + "[1h]))",
+        failed='sum by(host)(node_systemd_unit_state{job="node-exporter",state="failed",name=~".+[.]service"})',
+        ct="max by(host)(100 * node_nf_conntrack_entries"
+        + node
+        + " / node_nf_conntrack_entries_limit"
+        + node
+        + ")",
+        linkErrors="sum by(host)(increase(node_network_receive_errs_total"
+        + net
+        + "[1h]) + increase(node_network_transmit_errs_total"
+        + net
+        + "[1h]))",
+    ),
     "containers": dict(
         cores="sum by(host)(rate(container_cpu_usage_seconds_total" + cad + "[2m]))",
         working="sum by(host)(container_memory_working_set_bytes"
@@ -69,6 +103,7 @@ groups = {
         for key, agg, suffix in [
             ("online", "min", "zfs_pool_online"),
             ("free", "sum", "zfs_pool_free_bytes"),
+            ("available", "min", "zfs_dataset_available_bytes"),
             ("size", "sum", "zfs_pool_size_bytes"),
             ("checksum", "sum", "zfs_device_checksum_errors"),
             ("read", "sum", "zfs_device_read_errors"),
@@ -135,7 +170,18 @@ def assemble(results, now):
                     ]
                 )
             else:
-                scope = h if group in ("compute", "network", "containers") else group
+                scope = group
+                if group in (
+                    "compute",
+                    "network",
+                    "containers",
+                    "security",
+                    "resilience",
+                ):
+                    job = "cadvisor" if group == "containers" else "node-exporter"
+                    if not any(t["host"] == h and t["job"] == job for t in inventory):
+                        continue
+                    scope = h
                 stats.setdefault(scope, {})[key] = v
     targets = []
     for t in inventory:
@@ -154,6 +200,8 @@ def assemble(results, now):
         targets.append({**t, **row, "state": state})
     return dict(
         at=now,
+        release="0.2.0",
+        zfsSource=os.getenv("ZFS_TIMESTAMP_SOURCE", "auto"),
         roles=roles,
         targets=targets,
         stats=stats,
@@ -165,7 +213,7 @@ def assemble(results, now):
 
 def refresh():
     results = {}
-    with ThreadPoolExecutor(max_workers=4) as pool:
+    with ThreadPoolExecutor(max_workers=5) as pool:
         jobs = {k: pool.submit(query, v) for k, v in groups.items()}
         for group, job in jobs.items():
             try:

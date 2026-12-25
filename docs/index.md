@@ -59,3 +59,7 @@ With the service running on loopback, install Playwright Chromium and run:
     npx playwright test kiosk.spec.ts
 
 Build documentation with uvx mkdocs build --strict. Rebuild and commit dist when frontend source changes. The repository ships pinned direct dependencies, but does not currently include a transitive dependency lockfile.
+
+## Release 0.2.0
+
+Security, Resilience and Recovery add host-level reporting, collector age checks, optional SSH aggregates and explicit backup/restore evidence. See [operations and verification](operations.md) before enabling any optional host collectors or Prometheus rules. The existing native deployment can use the upgrade command. A display update alone installs no monitoring agents.
