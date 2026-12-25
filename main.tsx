@@ -44,9 +44,9 @@ export function Console(){
  const state=(h:string,j?:string)=>find(h,j)?.state||'unknown'
  const stats=(h:string)=>d?.stats[h]||{}
  const node=(h:string)=>state(h)==='up'?stats(h):{}
- const tela=find(roles.nas,'qnap'),nas=state(roles.nas,'qnap'),ex=state(roles.monitor,'snmp-exporter')
+ const nasTarget=find(roles.nas,'qnap'),nas=state(roles.nas,'qnap'),ex=state(roles.monitor,'snmp-exporter')
  const q=nas==='up'?stats('nas'):{}
- const uptime=Math.abs(q.uptimeStamp-(tela?.stamp||0))<5?age(q.uptime):'—'
+ const uptime=Math.abs(q.uptimeStamp-(nasTarget?.stamp||0))<5?age(q.uptime):'—'
  const z=state(roles.storage)==='up'?stats('storage'):{}
  const recent=(t:number)=>now-t>=-30&&now-t<900
  const pool=recent(z.zfsAt||z.storageAt)?z:{}
@@ -85,9 +85,9 @@ export function Console(){
  <small>Collector age · {age(now-z.storageAt)}</small></article>
  <article><h2>{roles.nas} <Tag s={nas}/></h2>
  <p>Exporter <Tag s={ex}/></p><p>Agent uptime <em>{uptime}</em></p>
- <p>Scrape <em>{nas==='up'?num((tela?.seconds??NaN)*1000,' ms',2):'—'}</em></p>
- <p>Samples / retries <em>{nas==='up'?num(tela!.samples):'—'} / {num(q.retries)}</em></p>
- <p>Sample age <em>{age(now-(tela?.stamp??NaN))}</em></p><small>RAID and capacity unavailable</small></article>
+ <p>Scrape <em>{nas==='up'?num((nasTarget?.seconds??NaN)*1000,' ms',2):'—'}</em></p>
+ <p>Samples / retries <em>{nas==='up'?num(nasTarget!.samples):'—'} / {num(q.retries)}</em></p>
+ <p>Sample age <em>{age(now-(nasTarget?.stamp??NaN))}</em></p><small>RAID and capacity unavailable</small></article>
  <article><h2>{roles.secondary} <b className="warn">Unmonitored</b></h2><p>No target in inventory</p><small>Drive and array state unknown</small></article></div>
  case 4:return <div className="services">{targets.map(t=><section key={t.job+t.host}><strong>{t.host}<Tag s={t.state}/></strong><small>{t.job} · {age(now-t.stamp)}</small></section>)}</div>
  case 5:return <div className="three"><Tile name="Home Assistant" value={state(roles.automation,'homeassistant')} hint={roles.automation+" · scrape status"}/><Tile name="Entity availability" value={num(home.available)+' / '+num(home.entities)} hint="Reported available / total"/><Tile name="Binary sensors" value={num(home.binary)} hint="Reporting series"/></div>
