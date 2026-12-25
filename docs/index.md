@@ -71,3 +71,13 @@ Security, Resilience and Recovery add host-level reporting, collector age checks
 ## Release 0.2.1
 
 Security, Resilience and Recovery show only hosts and columns with current readings. The counts show how much of the inventory is reporting. A dash marks an individual missing sample. Zero is a measurement. Recovery uses the security query group. A failed query, stale collector or overdue report remains visible. Storage now dedicates the third panel to SMART disk health.
+
+## Release 0.3.0
+
+Tap **All views** to jump to any of 16 screens. The overview shows one segment per scrape target. Tap it for Services, or tap the findings bar for Alerts.
+
+- **Hosts** shows a single Linux host and its latest resource readings.
+- **Scrapes** prioritizes unhealthy targets, then slow scrapes. Age is time since the last scrape. Cycle is the configured interval.
+- **Trends** shows up to ten minutes of browser session history. Reloading clears it. CPU and memory are arithmetic means across hosts reporting each metric. Traffic sums monitored host interfaces and can include both ends of a transfer. It does not measure WAN throughput.
+
+The dashboard reuses existing status snapshots. No new collectors or configuration keys are required.

@@ -1,8 +1,9 @@
 import {useState,useEffect,useRef,Fragment} from 'react'
 import {createRoot} from 'react-dom/client'
+import {append,fleet,Panel,Signal,signals,type Sample} from './fleet'
 import './style.css'
 
-export const pages=['Overview','Compute','Network','Storage','Services','IoT','Containers','AI','Power','Security','Resilience','Recovery','Alerts']
+export const pages=['Overview','Compute','Network','Storage','Services','IoT','Containers','AI','Power','Security','Resilience','Recovery','Alerts','Trends','Hosts','Scrapes']
 type Target={job:string;host:string;state:string;seconds:number;samples:number;stamp:number;interval:number}
 type Snapshot={zfsSource?:string;roles:Record<string,string>;targets:Target[];at:number;stats:Record<string,Record<string,number>>;errors:string[];alerts:string[][];power:[string,number][]}
 const num=(v:number,unit='',digits=0)=>Number.isFinite(v)?v.toFixed(digits)+unit:'—'
@@ -22,6 +23,8 @@ function Tile({name,value,hint,click,kind=''}:{name:string;value:string;hint:str
 export function Console(){
  const [page,select]=useState(0),[offset,shift]=useState(0),[now,tick]=useState(Date.now()/1000)
  const [data,update]=useState<Snapshot>(),[offline,fail]=useState(false)
+ const [menu,toggle]=useState(false),[selected,choose]=useState('')
+ const [history,record]=useState<Sample[]>([])
  const start=useRef<number[]|null>(null)
  useEffect(()=>{
   let alive=true,timer:number
@@ -39,7 +42,7 @@ export function Console(){
   poll();return ()=>{alive=false;clearInterval(clock);clearTimeout(timer)}
  },[])
  const rotate=(d:number)=>shift(n=>(n+d+pages.length)%pages.length)
- const go=(n:number)=>{select(n);shift(Math.max(0,n-1))}
+ const go=(n:number)=>{toggle(false);select(n);shift(Math.max(0,n-1))}
  const stale=data&&(now-data.at>55||now-data.at < -30)
  const d=stale||offline?undefined:data
  const targets=(d?.targets||[]).map(t=>t.state==='up'&&now-t.stamp>2*t.interval+30?{...t,state:'stale'}:t)
@@ -49,6 +52,11 @@ export function Console(){
  const state=(h:string,j?:string)=>find(h,j)?.state||'Not configured'
  const stats=(h:string)=>d?.stats[h]||{}
  const node=(h:string)=>state(h)==='up'?stats(h):{}
+ const current=fleet(hosts.map(node))
+ useEffect(()=>{
+   if(d?.roles&&Number.isFinite(d.at))record(old=>append(old,{at:d.at,...current}))
+ },[d?.at])
+ const focus=hosts.includes(selected)?selected:hosts[0]
  const nasTarget=find(roles.nas,'qnap'),nas=state(roles.nas,'qnap'),ex=state(roles.monitor,'snmp-exporter')
  const q=nas==='up'?stats('nas'):{}
  const uptime=Math.abs(q.uptimeStamp-(nasTarget?.stamp||0))<5?age(q.uptime):'—'
@@ -94,7 +102,7 @@ export function Console(){
  if(storageUp&&!Number.isFinite(smart.smart))issue(roles.storage,'SMART collector',!Number.isFinite(z.storageAt)?'no timestamp':recent(z.storageAt)?'no health metric':now<z.storageAt?'clock skew':'stale '+age(now-z.storageAt))
  if(nas==='up'&&!d?.errors.includes('nas')&&uptime==='—')issues.push([roles.nas,'Agent uptime','missing'])
  const summary=offline?'API offline':stale?'Stale':!d?'Connecting':d.errors.includes('targets')?'Prometheus error':d.errors.length?'Partial':broken.length?'Check targets':'Data live'
- const table=(headers:string[],rows:React.ReactNode[][])=><div className="table" style={{gridTemplateColumns:'1.35fr '+ '1fr '.repeat(headers.length-1)}}>{headers.map(x=><small key={x}>{x}</small>)}{rows.map((r,i)=><Fragment key={i}>{r.map((v,j)=><span key={j}>{v}</span>)}</Fragment>)}</div>
+ const table=(headers:string[],rows:React.ReactNode[][])=><div className="table" style={{gridTemplateColumns:page===15?"1.45fr 1fr 1fr .85fr 1.35fr":'1.35fr '+ '1fr '.repeat(headers.length-1)}}>{headers.map(x=><small key={x}>{x}</small>)}{rows.map((r,i)=><Fragment key={i}>{r.map((v,j)=><span key={j}>{v}</span>)}</Fragment>)}</div>
  const checks=(group:string,label:string,columns:[string,(r:typeof security[number])=>React.ReactNode][])=>{
    if(d?.errors.includes('targets')||d?.errors.includes(group))
      return <h2 className="warn">{d?.errors.includes('targets')?'Targets':group} query failed · see Alerts</h2>
@@ -109,13 +117,24 @@ export function Console(){
  const evidence=(at:number,goal:number)=>!Number.isFinite(at)?null:now<at?<b className="warn">Clock skew</b>:now-at>goal?<b className="warn">Overdue · {age(now-at)}</b>:age(now-at)
  const body=()=>{
  switch(page){
- case 0:return <div className="six">
- <Tile name="Scrape targets" value={d?.errors.includes('targets')?'Query failed':(targets.length-broken.length)+' / '+targets.length} kind={broken.length||d?.errors.includes('targets')?'warn':'good'} hint={roles.monitor+" · Prometheus"} click={()=>go(4)}/>
- <Tile name="Compute" value={hosts.filter(h=>state(h)==='up').length+' / '+hosts.length} hint="Linux hosts reporting" click={()=>go(1)}/>
- <Tile name="Attention" value={String(issues.length)} kind={issues.length?'warn':'good'} hint="Alerts and local checks" click={()=>go(12)}/>
- <Tile name={roles.storage+" · ZFS"} value={poolState} kind={pool.online===0?'bad':''} hint={Number.isFinite(pool.free)?num(pool.free/2**40,' TiB free',2):'Pool health'} click={()=>go(3)}/>
- <Tile name={roles.nas+" · SNMP"} value={nas} kind={tone(nas)} hint={'Agent uptime  '+uptime} click={()=>go(3)}/>
- <Tile name="Security coverage" value={d?.errors.includes('security')?'Query failed':covered?covered+' / '+hosts.length*5:'No reports'} hint="Host checks reporting"  click={()=>go(9)}/>
+ case 0:return <div className="overview">
+ <Panel title="Scrape targets" style="hero" open={()=>go(4)}>
+   <strong className={broken.length||d?.errors.includes('targets')?'warn':'good'}>{d?.errors.includes('targets')?'Error':targets.length-broken.length}<span>/ {targets.length}</span></strong>
+   <span className="segments">{targets.map(t=><i key={t.job+t.host} className={tone(t.state)} title={t.host+' · '+t.job+' · '+t.state}/>)}</span>
+   <small>{hosts.filter(h=>state(h)==='up').length} / {hosts.length} Linux hosts · {roles.monitor}</small>
+ </Panel>
+ <Panel title="Host averages" open={()=>go(1)}><span className="pair">{signals.slice(0,2).map(k=><Signal key={k} name={k} current={current[k]} history={history}/>)}</span></Panel>
+ <Panel title="Storage" open={()=>go(3)}>
+   <span className="line">{roles.storage} · ZFS <b className={pool.online===0?'bad':pool.online===1?'good':'warn'}>{poolState}</b></span>
+   <span className="line">{roles.nas} · SNMP <Tag s={nas}/></span>
+   <small>Agent uptime · {uptime}</small>
+ </Panel>
+ <Panel title="Network · host totals" open={()=>go(13)}><span className="pair">{signals.slice(2).map(k=><Signal key={k} name={k} current={current[k]} history={history}/>)}</span></Panel>
+ <Panel title="Security coverage" open={()=>go(9)}>
+  <strong>{d?.errors.includes('security')?'Query failed':covered?covered+' / '+hosts.length*5:'No reports'}</strong>
+  <small>Host checks reporting</small>
+ </Panel>
+ <button className="finding" onClick={()=>go(12)}><b className={issues.length?'warn':''}>{issues.length} {issues.length===1?'finding':'findings'}</b><span>{issues.length?issues[0].join('  ·  '):'No active findings in reporting sources'}</span><span>Alerts ↗</span></button>
  </div>
  case 1:return table(['Host','Scrape','CPU · 2m','Memory','Load · 1m','Uptime'],hosts.map(h=>[h,<Tag s={state(h)}/>,<Meter v={node(h).cpu}/>,<Meter v={node(h).ram}/>,num(node(h).load,'',2),age(node(h).boot)]))
  case 2:return table(['Host · filtered interfaces','Receive · Mb/s','Transmit · Mb/s','Scrape age'],hosts.map(h=>[h,num(node(h).rx,'',3),num(node(h).tx,'',3),age(now-(find(h)?.stamp??NaN))]))
@@ -159,14 +178,38 @@ export function Console(){
    ['Backup age · goal 36h',({m})=>evidence(m.backupAt,36*3600)],
    ['Restore test age · goal 90d',({m})=>evidence(m.restoreAt,90*86400)]
  ])
+ case 13:return <>
+ <div className="legend">This session · last {age((history.at(-1)?.at??0)-(history[0]?.at??0))} of 10m · reporting hosts only · network totals scale independently</div>
+ <div className="charts">{signals.map(k=><Signal key={k} name={k} current={current[k]} history={history} large/>)}</div></>
+ case 14:{
+   if(!focus)return <h2>No Linux hosts configured</h2>
+   const m=node(focus)
+   return <div className="hosts">
+    <div className="picker">{hosts.map(h=><button key={h} aria-pressed={h===focus} onClick={()=>choose(h)}>{h}<Tag s={state(h)}/></button>)}</div>
+    {state(focus)!=='up'?<article><h2>{focus}<Tag s={state(focus)}/></h2><p>No current host readings</p></article>:<>
+    <article><h2>{focus}</h2><p>CPU <Meter v={m.cpu}/></p><p>Memory <Meter v={m.ram}/></p>
+    <p>Load · 1m <em>{num(m.load,'',2)}</em></p><p>Uptime <em>{age(m.boot)}</em></p><p>Peak sensor <em>{num(m.temp,' °C',1)}</em></p></article>
+    <article><h2>Disk &amp; network</h2><p>Root free <em>{num(m.freeRoot,'%')}</em></p><p>Root mode <em>{mark(m.readonly,1,'Read/write','Read only')}</em></p>
+    <p>Receive <em>{num(m.rx,' Mb/s',3)}</em></p><p>Transmit <em>{num(m.tx,' Mb/s',3)}</em></p><p>NIC errors · 1h <em>{num(m.linkErrors)}</em></p></article></>}
+   </div>
+ }
+ case 15:{
+   const ordered=[...targets].sort((a,b)=>Number(a.state==='up')-Number(b.state==='up')||(b.seconds||0)-(a.seconds||0))
+   const split=Math.ceil(ordered.length/2)
+   return <div className="scrapes">{[ordered.slice(0,split),ordered.slice(split)].map((group,i)=>
+    <div key={i}>{table(['Target / job','State','Time','Samples','Age / cycle'],group.map(t=>[
+     <span className="identity">{t.host}<small>{t.job}</small></span>,<Tag s={t.state}/>,
+     num(t.seconds*1000,' ms',1),num(t.samples),age(now-t.stamp)+' / '+age(t.interval)
+    ]))}</div>)}</div>
+ }
  default:return <><div className="legend">Prometheus alerts and local findings · {covered} / {hosts.length*5} security checks reporting</div>{issues.length?table(['Source','Host or check','State'],issues.map(([x,y,s])=>[x,y,<Tag s={s}/>])):<h2>No active findings in reporting sources</h2>}</>
  }}
- return <><header><h1><svg width="32" height="30" viewBox="0 0 32 30" fill="none" stroke="currentColor" strokeWidth="3"><path d="M2 27V11l7-6 7 6v16M16 11l7-6 7 6v16M2 19h28"/></svg> GAMEHENDGE</h1><h2>{pages[page]}</h2><button className="quick" onClick={()=>go(0)}>Home</button><button className="quick" onClick={()=>go(9)}>Security</button><button className={'quick '+(issues.length?'warn':'')} onClick={()=>go(12)}>Alerts {d?issues.length:'—'}</button><span className={summary==='Data live'?'good':'warn'}>● {summary} {d?age(Math.max(0,now-d.at)):''}</span><time>{new Date(now*1000).toLocaleTimeString('en-US',{hour12:false})}</time></header>
- <main key={page}>{d&&!d.roles?<article><h2>Console update required</h2><p>The running API lacks host roles. Upgrade the service and refresh this page.</p></article>:d?body():<article><h2>{summary}</h2><p>Waiting for a fresh snapshot · automatic retry</p></article>}</main>
+ return <><header><h1><svg width="32" height="30" viewBox="0 0 32 30" fill="none" stroke="currentColor" strokeWidth="3"><path d="M2 27V11l7-6 7 6v16M16 11l7-6 7 6v16M2 19h28"/></svg> GAMEHENDGE</h1><h2>{pages[page]}</h2><button className="quick" onClick={()=>go(0)}>Home</button><button className="quick" onClick={()=>go(9)}>Security</button><button className={'quick '+(issues.length?'warn':'')} onClick={()=>go(12)}>Alerts {d?issues.length:'—'}</button><button className="quick menu" aria-expanded={menu} onClick={()=>toggle(!menu)}>{menu?"Close":"All views"}</button><span className={summary==='Data live'?'good':'warn'}>● {summary} {d?age(Math.max(0,now-d.at)):''}</span><time>{new Date(now*1000).toLocaleTimeString('en-US',{hour12:false})}</time></header>
+ <main key={menu?'menu':page}>{menu?<div className="views">{pages.map((name,i)=><button key={name} className={i===page?'active':''} onClick={()=>go(i)}>{name}</button>)}</div>:d&&!d.roles?<article><h2>Console update required</h2><p>The running API lacks host roles. Upgrade the service and refresh this page.</p></article>:d?body():<article><h2>{summary}</h2><p>Waiting for a fresh snapshot · automatic retry</p></article>}</main>
  <nav onTouchStart={e=>{const t=e.touches[0];start.current=e.touches.length===1?[t.clientX,t.clientY]:null}}
  onTouchMove={e=>{if(e.touches.length!==1)start.current=null}} onTouchCancel={()=>start.current=null}
  onTouchEnd={e=>{if(!start.current)return;const [x,y]=start.current;start.current=null;const t=e.changedTouches[0],dx=t.clientX-x;if(Math.abs(dx)>Math.max(40,Math.abs(t.clientY-y))){e.preventDefault();rotate(dx>0?-1:1)}}}>
- <button aria-label="Previous tabs" onClick={()=>rotate(-1)}>‹</button>{[0,1,2,3].map(i=>{const n=(offset+i)%pages.length;return <button key={n} className={page===n?'active':''} onClick={()=>select(n)}>{pages[n]}</button>})}<button aria-label="Next tabs" onClick={()=>rotate(1)}>›</button></nav></>
+ <button aria-label="Previous tabs" onClick={()=>rotate(-1)}>‹</button>{[0,1,2,3].map(i=>{const n=(offset+i)%pages.length;return <button key={n} className={page===n?'active':''} onClick={()=>{toggle(false);select(n)}}>{pages[n]}</button>})}<button aria-label="Next tabs" onClick={()=>rotate(1)}>›</button></nav></>
 }
 const root=document.getElementById('root')
 if(root)createRoot(root).render(<Console/>)

@@ -13,7 +13,7 @@ it('renders inventory, storage and circular navigation',async()=>{
  const click=async(text:string)=>act(async()=>[...div.querySelectorAll('nav button')].find(b=>b.textContent===text)!.click())
  expect(div.textContent).toContain('2h 0m')
  await click('‹')
- expect(div.querySelector('nav')!.textContent).toContain('Alerts')
+ expect(div.querySelector('nav')!.textContent).toContain(pages.at(-1))
  await click('›')
  for(const name of pages){
    await click(name)
@@ -71,5 +71,33 @@ it.each([
  await act(async()=>div.querySelectorAll('header button')[2].click())
  expect(main().textContent).toContain('stale')
  if(errors.length)expect(main().textContent).toContain('PromQL')
+ await act(async()=>root.unmount())
+})
+
+it('averages available hosts, sums rates and bounds session history',async()=>{
+ const {append,fleet}=await import('./fleet')
+ const m=fleet([{cpu:0,rx:1},{cpu:80,rx:2,ram:60},{}])
+ expect(m).toEqual({cpu:40,ram:60,rx:3,tx:NaN})
+ let samples=[{...m,at:0}]
+ expect(append(samples,samples[0])).toBe(samples)
+ for(let at=20;at<=900;at+=20)samples=append(samples,{...m,at})
+ expect(samples).toHaveLength(31)
+ expect(samples[0].at).toBe(300)
+})
+it('opens all views and keeps host readings separate',async()=>{
+ const stamp=Date.now()/1000
+ const targets=['alpha','beta'].map(host=>({host,job:'node-exporter',state:'up',stamp,interval:15}))
+ vi.stubGlobal('fetch',async()=>({ok:true,json:async()=>({targets,at:stamp,roles:{},
+   stats:{alpha:{cpu:14},beta:{cpu:76}},errors:[],alerts:[],power:[]})}))
+ const div=document.createElement('div'),root=createRoot(div)
+ await act(async()=>root.render(<Console/>))
+ const click=async(selector:string)=>act(async()=>div.querySelector<HTMLButtonElement>(selector)!.click())
+ expect(div.querySelector('.cpu')?.textContent).toContain('45%')
+ await click('.menu')
+ expect(div.querySelectorAll('.views button')).toHaveLength(pages.length)
+ await click('.views button:nth-child(15)')
+ expect(div.querySelector('article')?.textContent).toContain('14%')
+ await click('.picker button:nth-child(2)')
+ expect(div.querySelector('article')?.textContent).toContain('76%')
  await act(async()=>root.unmount())
 })
