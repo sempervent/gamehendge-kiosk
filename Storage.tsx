@@ -27,7 +27,7 @@ export function inventory(items:Store[],targets:Target[],storage:string,now:numb
   const elapsed=Number.isFinite(at)?now-at!:NaN
   let status='Partial',level=1,note='',show=true
   const source=r.source==='kioskAt'?'ZFS inventory':r.source==='kioskSmartAt'?'SMART inventory':r.source==='storageAt'?'Storage writer':r.source==='zfsAt'?'ZFS writer':vendor?'QNAP SNMP':nas?'SNMP':'Node exporter'
-  const state=String(f.state||f.smartText||'').trim().toUpperCase()
+  const state=String(f.state||f.smartText||'').trim().replace(/\.+$/,'').toUpperCase()
   const hr=nas&&!vendor&&(r.kind==='Volume'||r.kind==='Filesystem')
   const size=hr?num(f.blocks)*num(f.units):num(f.size)
   const free=hr?(num(f.blocks)-num(f.usedBlocks))*num(f.units):Number.isFinite(num(f.free))?num(f.free):num(f.available)
@@ -45,8 +45,8 @@ export function inventory(items:Store[],targets:Target[],storage:string,now:numb
     level=2;note='Last known values are shown. Check '+(r.source==='kioskAt'?'gamehendge-kiosk-zfs.timer':r.source==='kioskSmartAt'?'gamehendge-kiosk-smart.timer':r.source==='storageAt'?'gamehendge_storage_last_success_seconds':r.source==='zfsAt'?'gamehendge_zfs_collector_last_success_seconds':'the scrape timestamp')
   }
   else if(f.online===0||f.smart===0||f.present===0||f.ioError===1||failed(state)){status=state&&state!=='ONLINE'?state:'Fault';level=3}
-  else if(f.collected===0||num(f.pending)>0||num(f.uncorrectable)>0||num(f.read)>0||num(f.write)>0||num(f.checksumRise)>0||state==='WARNING'){status=state==='WARNING'?'WARNING':'Inspect';level=2}
   else if(valid&&!zero&&free/size<=.1){status='Low space';level=2}
+  else if(f.collected===0||num(f.pending)>0||num(f.uncorrectable)>0||num(f.read)>0||num(f.write)>0||num(f.checksumRise)>0||state==='WARNING'){status=state==='WARNING'?'WARNING':'Inspect';level=2}
   else if(vendor&&['READY','NORMAL','GOOD','HEALTHY','ONLINE'].includes(state)){status=state;level=0;note=r.kind==='Volume'?'Reported volume status. RAID health is reported separately when the RAID table is present.':'Reported storage status.'}
   else if(state&&state!=='ONLINE'){status=state;level=2}
   else if(f.readonly===1){status='Read only'}
@@ -71,7 +71,7 @@ export function inventory(items:Store[],targets:Target[],storage:string,now:numb
     for(const [key,label] of Object.entries(labels))if(f[key]!=null&&key!=='allocated')details.push([label,['present','smart','online','collected','readonly','ioError'].includes(key)?f[key]===1?'Yes':'No':String(f[key])])
   }
   if(t&&Number.isFinite(t.seconds))details.push(['Scrape',(1000*t.seconds).toFixed(1)+' ms'])
-  const health=failed(state)||f.online===0||f.smart===0||f.present===0?'Failed':state==='ONLINE'||state==='READY'||state==='GOOD'||f.online===1||f.smart===1?'Online':r.kind==='Appliance'?'Reachable':'Unknown'
+  const health=failed(state)||f.online===0||f.smart===0||f.present===0?'Failed':state==='WARNING'||state==='WARN'?'Warning':state==='ONLINE'||state==='READY'||state==='GOOD'||f.online===1||f.smart===1?'Online':r.kind==='Appliance'?'Reachable':'Unknown'
   const capacity=valid?(zero||free/size>.1?'OK':'Low space'):'Unknown'
   const freshness=!Number.isFinite(elapsed)?'Unknown':elapsed< -30?'Clock skew':elapsed>=900?'Stale':'Fresh'
   const coverage=r.kind==='Source'||!Object.keys(f).length&&r.kind!=='Appliance'?'Missing':r.ambiguous?'Conflict':'Reporting'

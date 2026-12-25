@@ -161,3 +161,49 @@ def failed_state(value):
     if text in FAILED:
         return True
     return any(token in text for token in ("DEGRAD", "REBUILD", "FAIL", "ERROR"))
+
+
+def volume_state_text(value):
+    """Normalize truncated QNAP volume status without inventing other states."""
+    text = str(value or "").strip()
+    if not text:
+        return ""
+    token = text.rstrip(".").strip()
+    if token.upper() in ("WARNING", "WARN"):
+        return "WARNING"
+    return text
+
+
+def capacity_scale(vendor_sizes, reference_sizes, tolerance=0.05):
+    """Return 1 for bytes or 1024 when vendor sizes match a 1024-byte unit."""
+    vendors = []
+    refs = []
+    for value in vendor_sizes:
+        try:
+            number = float(value)
+        except (TypeError, ValueError):
+            continue
+        if number > 0:
+            vendors.append(number)
+    for value in reference_sizes:
+        try:
+            number = float(value)
+        except (TypeError, ValueError):
+            continue
+        if number > 0:
+            refs.append(number)
+    if not vendors or not refs:
+        return 1
+
+    def matches(factor):
+        return any(
+            abs(vendor * factor - ref) / ref <= tolerance
+            for vendor in vendors
+            for ref in refs
+        )
+
+    if matches(1):
+        return 1
+    if matches(1024):
+        return 1024
+    return 1

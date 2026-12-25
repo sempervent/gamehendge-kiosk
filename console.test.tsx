@@ -227,6 +227,23 @@ it('reports a failed QNAP disk as a storage fault',async()=>{
  expect(overall(rows)).toBe('Fault')
 })
 
+it('keeps QNAP low-space capacity visible while reporting Warning health',async()=>{
+ const {inventory,overall}=await import('./Storage')
+ const target={host:'archive',job:'qnap',stamp:2000,state:'up',seconds:.02,samples:15}
+ const size=122259836176*1024
+ const free=10667119704*1024
+ const volume={host:'archive',job:'qnap',name:'tela',extra:'QNAP 1',kind:'Volume',fields:{size,free,state:'Warning...'} as any}
+ const row=inventory([volume],[target],'node',2000,[]).find(r=>r.kind==='Volume')!
+ expect(row.status).toBe('Low space')
+ expect(row.health).toBe('Warning')
+ expect(row.capacity).toBe('Low space')
+ expect(row.freshness).toBe('Fresh')
+ expect(row.percent).toBeCloseTo(91.3,1)
+ expect(row.details).toContainEqual(['Total','113.86 TiB'])
+ expect(row.details).toContainEqual(['Free','9.93 TiB'])
+ expect(overall([row])).toBe('Check')
+})
+
 it('does not treat a stale SNMP target as healthy storage',async()=>{
  const {inventory,overall}=await import('./Storage')
  const target={host:'archive',job:'qnap',stamp:100,state:'stale',seconds:.02,samples:15}
