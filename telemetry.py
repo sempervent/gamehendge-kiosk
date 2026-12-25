@@ -191,7 +191,7 @@ def assemble(results, now):
     return dict(
         stores=items,
         at=now,
-        release="0.5.2",
+        release="0.5.3",
         zfsSource=os.getenv("ZFS_TIMESTAMP_SOURCE", "auto"),
         roles=roles,
         targets=targets,

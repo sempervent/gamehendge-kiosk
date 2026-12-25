@@ -21,7 +21,7 @@ if "targets" in d["errors"] or not any(t["state"]=="up" for t in d["targets"]):
 }
 copy_release(){
   install -d -m 755 "$root/dist" "$root/dist/assets" &&
-  install -m 644 local.py telemetry.py stores.py server.py inventory.yaml compose.yaml .dockerignore requirements.txt Dockerfile "$root/" &&
+  install -m 644 local.py telemetry.py stores.py qnap.py server.py inventory.yaml compose.yaml .dockerignore requirements.txt Dockerfile "$root/" &&
   install -m 600 .env "$root/.env" &&
   install -m 644 dist/assets/* "$root/dist/assets/" &&
   install -m 644 dist/index.html "$root/dist/"
@@ -69,7 +69,7 @@ if examples.intersection([*roles.values(),*(t['host'] for t in targets)]):
     raise SystemExit("Example host labels in .env. Restore your private host roles and inventory.")
 if values.get('ZFS_TIMESTAMP_SOURCE','auto') not in ('auto','combined','dedicated'):
     raise SystemExit('Invalid ZFS_TIMESTAMP_SOURCE.')
-for src in ('local.py','telemetry.py','stores.py','server.py'):
+for src in ('local.py','telemetry.py','stores.py','qnap.py','server.py'):
     compile(pathlib.Path(src).read_bytes(),src,'exec')
 if not pathlib.Path('dist/index.html').is_file():
     raise SystemExit("Built frontend missing.")
@@ -108,7 +108,7 @@ check_new(){
   curl -fsS --max-time 20 "$url/api/status" | python3 -c '
 import json,sys
 d=json.load(sys.stdin)
-if not d.get("roles") or d.get("release") != "0.5.2":
+if not d.get("roles") or d.get("release") != "0.5.3":
     sys.exit("Expected configured runtime roles and current backend.")
 print("Configured runtime verified.")
 '
@@ -159,7 +159,7 @@ stage|docker)
   python3 -c 'import socket;s=socket.socket();s.bind(("127.0.0.1",8787))'
   if [[ $1 == docker ]]; then docker compose config -q; docker info >/dev/null; fi
   install -d -m 755 "$root" "$root/dist" "$root/dist/assets"
-  install -m 644 local.py telemetry.py stores.py server.py inventory.yaml compose.yaml .dockerignore requirements.txt Dockerfile "$root/"
+  install -m 644 local.py telemetry.py stores.py qnap.py server.py inventory.yaml compose.yaml .dockerignore requirements.txt Dockerfile "$root/"
   install -m 600 .env "$root/.env"
   install -m 644 dist/index.html "$root/dist/"
   install -m 644 dist/assets/* "$root/dist/assets/"

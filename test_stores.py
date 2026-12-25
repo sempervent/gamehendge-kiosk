@@ -214,8 +214,11 @@ def test_qnap_vendor_inventory_preferred():
         ("qnap_size", dict(ident, host="unconfigured"), 2000),
     ]
     items, _ = inventory_rows(rows, [t], "auto", 1000)
-    assert len(items) == 1
-    assert items[0]["name"] == "Data" and items[0]["fields"] == {
+    names = {(i["kind"], i["name"]) for i in items}
+    assert ("Volume", "Data") in names
+    assert ("Volume", "/share/Data") not in names
+    volume = next(i for i in items if i["name"] == "Data")
+    assert volume["fields"] == {
         "size": 4096,
         "free": 1024,
         "state": "Ready",
@@ -264,12 +267,20 @@ def test_probe_fallback_preserves_original(tmp_path, monkeypatch, capsys):
     results = iter(
         [
             "sysUpTime 7\n",
+            "sysUpTime 7\n",
             "sysUpTime 7\n"
             'gamehendge_qnap_volume_size_bytes{qnapVolumeIndex="1"} 2e9\n'
             'gamehendge_qnap_volume_free_bytes{qnapVolumeIndex="1"} 1e9\n',
         ]
     )
-    monkeypatch.setattr(snmp, "test_exporter", lambda *args: next(results))
+
+    def exporter(*args):
+        try:
+            return next(results)
+        except StopIteration:
+            return "sysUpTime 7\n"
+
+    monkeypatch.setattr(snmp, "test_exporter", exporter)
     monkeypatch.setattr(
         sys,
         "argv",
@@ -286,7 +297,8 @@ def test_probe_fallback_preserves_original(tmp_path, monkeypatch, capsys):
         ],
     )
     snmp.main()
-    assert "Selected layout: extended" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "Selected sources:" in out and "extended" in out
     assert config.read_text() == raw
 
 
@@ -435,3 +447,196 @@ def test_checksum_increase_query_present():
     assert q["checksumRise"].startswith("increase(")
     assert "gamehendge_kiosk_device_checksum_errors" in q["live_checksumRise"]
     assert q["live_members"].startswith("gamehendge_kiosk_pool_member_count")
+    assert "gamehendge_qnap_pool_size_bytes" in q["qpool_size"]
+    assert "gamehendge_qnap_raid_state" in q["qraid_state"]
+    assert "gamehendge_qnap_disk_capacity_bytes" in q["qdisk_capacity"]
+
+
+def test_qnap_classifies_host_resources_and_preserves_zero():
+    from qnap import classify_hr, parse_capacity_text
+
+    assert classify_hr("Physical memory") == "skip"
+    assert classify_hr("/share/CACHEDEV1_DATA") == "volume"
+    assert classify_hr("/mnt/ext") == "filesystem"
+    assert classify_hr("/proc") == "filesystem"
+    assert parse_capacity_text("7.20 TB") == 7.20 * 1000**4
+    assert parse_capacity_text("2.8 TiB") == 2.8 * 1024**4
+    assert parse_capacity_text("not-a-size") is None
+    t = dict(host="archive", job="qnap")
+    rows = []
+    for index, name, units, blocks, used in (
+        ("1", "Physical memory", 1024, 100, 50),
+        ("32", "/proc", 4096, 0, 0),
+        ("45", "/mnt/ext", 4096, 100, 97),
+        ("52", "/share/CACHEDEV1_DATA", 65536, 1000, 400),
+        ("37", "/share", 4096, 4096, 0),
+    ):
+        ident = dict(t, hrStorageIndex=index, hrStorageDescr=name)
+        rows.extend(
+            [
+                ("hr_units", ident, units),
+                ("hr_blocks", ident, blocks),
+                ("hr_usedBlocks", ident, used),
+            ]
+        )
+    items, _ = inventory_rows(rows, [t], "auto", 1000)
+    by_name = {i["name"]: i for i in items}
+    assert "Physical memory" not in by_name
+    assert by_name["/share/CACHEDEV1_DATA"]["kind"] == "Volume"
+    assert by_name["/mnt/ext"]["kind"] == "Filesystem"
+    assert by_name["/proc"]["fields"]["blocks"] == 0
+    assert by_name["/share"]["kind"] == "Filesystem"
+
+
+def test_qnap_hierarchy_without_invented_relationships():
+    t = dict(host="archive", job="qnap")
+    rows = [
+        (
+            "qpool_size",
+            dict(t, qnapPoolIndex="1", qnapPoolID="1"),
+            1000,
+        ),
+        (
+            "qpool_free",
+            dict(t, qnapPoolIndex="1", qnapPoolID="1"),
+            400,
+        ),
+        (
+            "qpool_status",
+            dict(t, qnapPoolIndex="1", qnapPoolID="1"),
+            0,
+        ),
+        (
+            "qraid_size",
+            dict(t, qnapRaidIndex="1", qnapRaidName="rg1"),
+            900,
+        ),
+        (
+            "qraid_state",
+            dict(
+                t,
+                qnapRaidIndex="1",
+                qnapRaidName="rg1",
+                **{"gamehendge_qnap_raid_state": "Degraded"},
+            ),
+            1,
+        ),
+        (
+            "qdisk_capacity",
+            dict(t, qnapDiskIndex="1", qnapDiskName="HDD1"),
+            500,
+        ),
+        (
+            "qdisk_status",
+            dict(
+                t,
+                qnapDiskIndex="1",
+                qnapDiskName="HDD1",
+                **{"gamehendge_qnap_disk_status": "FAILED"},
+            ),
+            1,
+        ),
+        (
+            "qnap_size",
+            dict(t, qnapVolumeIndex="1", qnapVolumeName="Data"),
+            800,
+        ),
+        (
+            "qnap_free",
+            dict(t, qnapVolumeIndex="1", qnapVolumeName="Data"),
+            200,
+        ),
+        (
+            "qnap_state",
+            dict(
+                t,
+                qnapVolumeIndex="1",
+                qnapVolumeName="Data",
+                **{"gamehendge_qnap_volume_state": "Ready"},
+            ),
+            1,
+        ),
+        (
+            "qsys_model",
+            dict(t, **{"gamehendge_qnap_model": "TS-EXAMPLE"}),
+            1,
+        ),
+    ]
+    items, _ = inventory_rows(rows, [t], "auto", 1000)
+    kinds = {i["kind"] for i in items}
+    assert kinds >= {"Pool", "RAID", "Disk", "Volume", "Appliance"}
+    raid = next(i for i in items if i["kind"] == "RAID")
+    disk = next(i for i in items if i["kind"] == "Disk")
+    pool = next(i for i in items if i["kind"] == "Pool")
+    assert raid["fields"]["state"] == "Degraded"
+    assert disk["fields"]["state"] == "FAILED"
+    assert pool["fields"]["state"] == "READY"
+    assert not raid.get("pool")
+    assert not disk.get("pool")
+
+
+def test_qnap_missing_metrics_and_partial_tables():
+    t = dict(host="archive", job="qnap")
+    items, _ = inventory_rows(
+        [
+            (
+                "qnap_size",
+                dict(t, qnapVolumeIndex="1", qnapVolumeName="Data"),
+                800,
+            )
+        ],
+        [t],
+        "auto",
+        1000,
+    )
+    volume = next(i for i in items if i["kind"] == "Volume")
+    assert volume["fields"] == {"size": 800}
+    assert "free" not in volume["fields"]
+    empty, _ = inventory_rows([], [t], "auto", 1000)
+    assert empty == []
+
+
+def test_qnap_duplicate_vendor_and_host_resources():
+    t = dict(host="archive", job="qnap")
+    rows = [
+        ("qnap_size", dict(t, qnapVolumeIndex="1", qnapVolumeName="Data"), 4096),
+        ("qnap_free", dict(t, qnapVolumeIndex="1", qnapVolumeName="Data"), 1024),
+        (
+            "hr_units",
+            dict(t, hrStorageIndex="52", hrStorageDescr="/share/CACHEDEV1_DATA"),
+            65536,
+        ),
+        (
+            "hr_blocks",
+            dict(t, hrStorageIndex="52", hrStorageDescr="/share/CACHEDEV1_DATA"),
+            100,
+        ),
+        (
+            "hr_usedBlocks",
+            dict(t, hrStorageIndex="52", hrStorageDescr="/share/CACHEDEV1_DATA"),
+            40,
+        ),
+        ("hr_units", dict(t, hrStorageIndex="45", hrStorageDescr="/mnt/ext"), 4096),
+        ("hr_blocks", dict(t, hrStorageIndex="45", hrStorageDescr="/mnt/ext"), 100),
+        ("hr_usedBlocks", dict(t, hrStorageIndex="45", hrStorageDescr="/mnt/ext"), 10),
+    ]
+    items, _ = inventory_rows(rows, [t], "auto", 1000)
+    names = {(i["kind"], i["name"]) for i in items}
+    assert ("Volume", "Data") in names
+    assert ("Volume", "/share/CACHEDEV1_DATA") not in names
+    assert ("Filesystem", "/mnt/ext") in names
+
+
+def test_multiple_qnap_pools_and_volumes():
+    t = dict(host="archive", job="qnap")
+    rows = []
+    for index, size in (("1", 1000), ("2", 2000)):
+        ident = dict(t, qnapPoolIndex=index, qnapPoolID=index)
+        rows.extend([("qpool_size", ident, size), ("qpool_free", ident, size // 2)])
+        vid = dict(t, qnapVolumeIndex=index, qnapVolumeName="Vol" + index)
+        rows.extend([("qnap_size", vid, size), ("qnap_free", vid, 10)])
+    items, _ = inventory_rows(rows, [t], "auto", 1000)
+    pools = {i["name"]: i["fields"]["size"] for i in items if i["kind"] == "Pool"}
+    volumes = {i["name"]: i["fields"]["size"] for i in items if i["kind"] == "Volume"}
+    assert pools == {"Pool 1": 1000, "Pool 2": 2000}
+    assert volumes == {"Vol1": 1000, "Vol2": 2000}

@@ -99,3 +99,7 @@ The SNMP storage helper automatically probes QNAP Storage Manager, extended and 
 ## Release 0.5.2
 
 Storage inventory now keeps pool, dataset, RAID member and SMART disk identities on the collector that produced them. The optional ZFS helper publishes topology, dataset used space and member error counters. A separate SMART helper publishes disk health without sharing the ZFS timestamp. Historical checksum or CRC counters are shown as history while an online pool remains operationally healthy. Stale last-known values stay visible and are not treated as current health. Dataset available space is labeled as shared and is not summed.
+
+## Release 0.5.3
+
+QNAP storage inventory now separates HOST-RESOURCES system filesystems from user data volumes and can present storage pools, RAID groups, physical disks and logical volumes when those SNMP tables are collected. The SNMP helper probes QTS 5 and NAS-MIB tables independently and keeps HOST-RESOURCES for internal mounts. Pool, RAID and volume capacities are not summed. RAID or disk health is shown only when the appliance returns those objects.

@@ -2,6 +2,8 @@
 
 from collections import defaultdict
 
+import qnap
+
 FIELDS = {
     "Pool": dict(
         online="zfs_pool_online",
@@ -51,8 +53,40 @@ QNAP = dict(
     freeText="free_text",
 )
 QNAP_PREFIX = "gamehendge_qnap_volume_"
+QNAP_POOL = dict(size="size_bytes", free="free_bytes", status="status", poolId="id")
+QNAP_RAID = dict(
+    size="size_bytes",
+    free="free_bytes",
+    state="state",
+    level="level",
+    raidId="id",
+    raidName="name",
+)
+QNAP_DISK = dict(
+    capacity="capacity_bytes",
+    temp="temperature",
+    tempText="temperature_text",
+    status="status",
+    smart="smart",
+    smartText="smart_text",
+    model="model",
+    diskId="id",
+)
+QNAP_SYS = dict(model="model", firmware="firmware", hostname="hostname")
 LIVE_KINDS = ("Pool", "Dataset", "Member", "Disk")
 CLOCKS = ("storageAt", "zfsAt", "kioskAt", "kioskSmartAt")
+STRING_FIELDS = {
+    "state",
+    "totalText",
+    "freeText",
+    "level",
+    "raidName",
+    "tempText",
+    "smartText",
+    "model",
+    "firmware",
+    "hostname",
+}
 
 
 def live_metric(kind, key, suffix):
@@ -82,6 +116,7 @@ def queries(disk):
             fields[key] = "gamehendge_" + suffix + disk
             if kind in LIVE_KINDS and key != "online":
                 fields["live_" + key] = live_metric(kind, key, suffix) + disk
+    qnap_job = '{job="qnap"}'
     return {
         **fields,
         "kioskAt": "gamehendge_kiosk_zfs_success_seconds" + disk,
@@ -92,13 +127,33 @@ def queries(disk):
         "kioskSmartOk": "gamehendge_kiosk_smart_collect_ok" + disk,
         **{"fs_" + k: "node_filesystem_" + suffix + mount for k, suffix in FS.items()},
         **{
-            "qnap_" + k: QNAP_PREFIX + suffix + '{job="qnap"}'
-            for k, suffix in QNAP.items()
+            "qnap_" + k: QNAP_PREFIX + suffix + qnap_job for k, suffix in QNAP.items()
         },
         **{
-            "hr_" + k: "hrStorage" + suffix + '{job="qnap"}' for k, suffix in HR.items()
+            "qpool_" + k: "gamehendge_qnap_pool_" + suffix + qnap_job
+            for k, suffix in QNAP_POOL.items()
+        },
+        **{
+            "qraid_" + k: "gamehendge_qnap_raid_" + suffix + qnap_job
+            for k, suffix in QNAP_RAID.items()
+        },
+        **{
+            "qdisk_" + k: "gamehendge_qnap_disk_" + suffix + qnap_job
+            for k, suffix in QNAP_DISK.items()
+        },
+        **{
+            "qsys_" + k: "gamehendge_qnap_" + suffix + qnap_job
+            for k, suffix in QNAP_SYS.items()
+        },
+        **{
+            "hr_" + k: "hrStorage" + suffix + qnap_job for k, suffix in HR.items()
         },
     }
+
+
+def _string_value(metric, key, prefix, mapping):
+    label = prefix + mapping[key]
+    return metric.get(label, "")
 
 
 def inventory_rows(rows, targets, mode, now=None):
@@ -131,26 +186,81 @@ def inventory_rows(rows, targets, mode, now=None):
                 value = m.get(QNAP_PREFIX + QNAP[key], "")
                 if not value:
                     continue
+        elif key.startswith("qpool_"):
+            index = m.get("qnapPoolIndex", "")
+            if not index:
+                continue
+            pool_id = m.get("qnapPoolID") or index
+            name = "Pool " + str(pool_id)
+            kind, key, extra = "Pool", key[6:], "QNAP pool " + index
+            pool = name
+            if key == "status":
+                key = "state"
+                value = qnap.pool_status_text(value)
+                if not value:
+                    continue
+            elif key == "poolId":
+                continue
+        elif key.startswith("qraid_"):
+            index = m.get("qnapRaidIndex", "")
+            if not index:
+                continue
+            raid_id = m.get("qnapRaidID") or index
+            name = m.get("qnapRaidName") or ("RAID " + str(raid_id))
+            kind, key, extra = "RAID", key[6:], "QNAP raid " + index
+            if key in ("state", "level", "raidName"):
+                value = m.get("gamehendge_qnap_raid_" + QNAP_RAID[key], "") or (
+                    value if isinstance(value, str) else ""
+                )
+                if key == "raidName":
+                    continue
+                if not value:
+                    continue
+            elif key == "raidId":
+                continue
+        elif key.startswith("qdisk_"):
+            index = m.get("qnapDiskIndex", "")
+            if not index:
+                continue
+            disk_id = m.get("qnapDiskID") or index
+            name = m.get("qnapDiskName") or ("Disk " + str(disk_id))
+            kind, key, extra = "Disk", key[6:], "QNAP disk " + index
+            if key in ("status", "smartText", "tempText", "model"):
+                value = m.get("gamehendge_qnap_disk_" + QNAP_DISK[key], "")
+                if not value:
+                    continue
+                if key == "status":
+                    value = qnap.disk_status_text(value)
+                    key = "state"
+                elif key == "smartText":
+                    value = qnap.disk_smart_text(value)
+                    key = "smartText"
+            elif key == "smart":
+                value = qnap.disk_smart_text(value)
+                key = "smartText"
+            elif key == "diskId":
+                continue
+            elif key == "capacity":
+                key = "size"
+            elif key == "temp":
+                key = "hot"
+        elif key.startswith("qsys_"):
+            kind, extra = "Appliance", "QNAP"
+            name = m.get("host") or "Appliance"
+            key = key[5:]
+            value = m.get("gamehendge_qnap_" + QNAP_SYS.get(key, key), "")
+            if not value:
+                continue
         elif key.startswith("hr_"):
             index = m.get("hrStorageIndex", "")
             name = m.get("hrStorageDescr") or ("Volume " + index)
             if not index and not m.get("hrStorageDescr"):
                 continue
-            if any(
-                word in name.lower()
-                for word in (
-                    "physical memory",
-                    "virtual memory",
-                    "swap space",
-                    "memory buffers",
-                    "cached memory",
-                    "shared memory",
-                    "ram",
-                    "swap",
-                )
-            ):
+            klass = qnap.classify_hr(name)
+            if klass == "skip":
                 continue
-            kind, key, extra = "Volume", key[3:], index
+            kind = "Volume" if klass == "volume" else "Filesystem"
+            key, extra = key[3:], index
         elif key.startswith("fs_"):
             kind, key = "Mount", key[3:]
             name = m.get("mountpoint", "")
@@ -206,7 +316,11 @@ def inventory_rows(rows, targets, mode, now=None):
             record["ambiguous"] = True
         fields[key] = value
     for r in records.values():
-        if r["kind"] in ("Mount", "Volume"):
+        if r["kind"] in ("Mount", "Volume", "Filesystem", "RAID", "Appliance"):
+            continue
+        if r["kind"] == "Pool" and r["job"] == "qnap":
+            continue
+        if r["kind"] == "Disk" and r["job"] == "qnap":
             continue
 
         def clock(key):
