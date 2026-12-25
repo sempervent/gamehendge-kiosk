@@ -67,3 +67,7 @@ Build documentation with uvx mkdocs build --strict. Rebuild and commit dist when
 ## Release 0.2.0
 
 Security, Resilience and Recovery add host-level reporting, collector age checks, optional SSH aggregates and explicit backup/restore evidence. See [operations and verification](docs/operations.md) before enabling any optional host collectors or Prometheus rules. The existing native deployment can use the upgrade command. A display update alone installs no monitoring agents.
+
+## Release 0.2.1
+
+Security, Resilience and Recovery show only hosts and columns with current readings. The counts show how much of the inventory is reporting. A dash marks an individual missing sample. Zero is a measurement. Recovery uses the security query group. A failed query, stale collector or overdue report remains visible. Storage now dedicates the third panel to SMART disk health.

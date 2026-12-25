@@ -7,7 +7,7 @@ type Target={job:string;host:string;state:string;seconds:number;samples:number;s
 type Snapshot={zfsSource?:string;roles:Record<string,string>;targets:Target[];at:number;stats:Record<string,Record<string,number>>;errors:string[];alerts:string[][];power:[string,number][]}
 const num=(v:number,unit='',digits=0)=>Number.isFinite(v)?v.toFixed(digits)+unit:'—'
 const age=(s:number)=>!Number.isFinite(s)||s<0?'—':s>=86400?num(Math.floor(s/86400),'d ')+num(Math.floor(s/3600)%24,'h'):s>=3600?num(Math.floor(s/3600),'h ')+num(Math.floor(s/60)%60,'m'):s>=60?num(Math.floor(s/60),'m ')+num(Math.floor(s)%60,'s'):num(s,'s')
-const flag=(n:number)=>n===1?'Pass':n===0?'Failed':'Unknown'
+const flag=(n:number)=>n===1?'Pass':n===0?'Failed':'—'
 const tone=(s:string)=>s==='up'?'good':['down','firing','failed','read only','not online'].includes(s)?'bad':'warn'
 export function storageTime(z:Record<string,number>,source='auto'){
  return source==='combined'?z.storageAt:source==='dedicated'?z.zfsAt:(z.zfsAt??z.storageAt)
@@ -46,7 +46,7 @@ export function Console(){
  const roles=d?.roles||{}
  const hosts=targets.filter(t=>t.job==='node-exporter').map(t=>t.host)
  const find=(host:string,job='node-exporter')=>targets.find(t=>t.host===host&&t.job===job)
- const state=(h:string,j?:string)=>find(h,j)?.state||'unknown'
+ const state=(h:string,j?:string)=>find(h,j)?.state||'Not configured'
  const stats=(h:string)=>d?.stats[h]||{}
  const node=(h:string)=>state(h)==='up'?stats(h):{}
  const nasTarget=find(roles.nas,'qnap'),nas=state(roles.nas,'qnap'),ex=state(roles.monitor,'snmp-exporter')
@@ -57,7 +57,7 @@ export function Console(){
  const poolAt=storageTime(z,d?.zfsSource)
  const pool=recent(poolAt)?z:{}
  const smart=recent(z.storageAt)?z:{}
- const poolState=pool.online===1?'Online':pool.online===0?'Not online':'Unknown'
+ const poolState=pool.online===1?'Online':pool.online===0?'Not online':d?.errors.includes('storage')?'Query failed':state(roles.storage)!=='up'?'Host unavailable':!Number.isFinite(poolAt)?'No report':recent(poolAt)?'No pool data':now<poolAt?'Clock skew':'Stale'
  const ha=state(roles.automation,'homeassistant')==='up'
  const home=ha?stats('home'):{}
  const a=stats(roles.ai),ai=state(roles.ai)==='up'?a:{}
@@ -67,7 +67,7 @@ export function Console(){
    const m=node(h)
    const auth=now-m.authAt>=-30&&now-m.authAt<=300&&m.fileError!==1
    const failures=auth?m.authFails:NaN, accepted=auth?m.authAccepted:NaN
-   const coverage=[m.updates,m.reboot,m.clock,m.fileError,failures].filter(Number.isFinite).length
+   const coverage=[m.updates,m.reboot,m.clock,m.fileError,Number.isFinite(failures)?failures:accepted].filter(Number.isFinite).length
    return {h,m,failures,accepted,coverage}
  })
  const covered=security.reduce((n,r)=>n+r.coverage,0)
@@ -89,48 +89,80 @@ export function Console(){
  if(pool.online===0)issues.push([roles.storage,'ZFS','not online'])
  if(smart.smart===0||smart.collected===0||smart.pending>0)issues.push([roles.storage,'SMART','inspect disks'])
  if(pool.checksum>0||pool.read>0||pool.write>0)issues.push([roles.storage,'ZFS counters','inspect'])
- if(!Number.isFinite(pool.online))issue(roles.storage,'ZFS collector',!Number.isFinite(poolAt)?'no timestamp':recent(poolAt)?'no pool metric':now<poolAt?'clock skew':'stale '+age(now-poolAt))
- if(!Number.isFinite(smart.smart))issue(roles.storage,'SMART collector',!Number.isFinite(z.storageAt)?'no timestamp':recent(z.storageAt)?'no health metric':now<z.storageAt?'clock skew':'stale '+age(now-z.storageAt))
- if(nas==='up'&&uptime==='—')issues.push([roles.nas,'Agent uptime','missing'])
+ const storageUp=state(roles.storage)==='up'&&!d?.errors.includes('storage')
+ if(storageUp&&!Number.isFinite(pool.online))issue(roles.storage,'ZFS collector',!Number.isFinite(poolAt)?'no timestamp':recent(poolAt)?'no pool metric':now<poolAt?'clock skew':'stale '+age(now-poolAt))
+ if(storageUp&&!Number.isFinite(smart.smart))issue(roles.storage,'SMART collector',!Number.isFinite(z.storageAt)?'no timestamp':recent(z.storageAt)?'no health metric':now<z.storageAt?'clock skew':'stale '+age(now-z.storageAt))
+ if(nas==='up'&&!d?.errors.includes('nas')&&uptime==='—')issues.push([roles.nas,'Agent uptime','missing'])
  const summary=offline?'API offline':stale?'Stale':!d?'Connecting':d.errors.includes('targets')?'Prometheus error':d.errors.length?'Partial':broken.length?'Check targets':'Data live'
  const table=(headers:string[],rows:React.ReactNode[][])=><div className="table" style={{gridTemplateColumns:'1.35fr '+ '1fr '.repeat(headers.length-1)}}>{headers.map(x=><small key={x}>{x}</small>)}{rows.map((r,i)=><Fragment key={i}>{r.map((v,j)=><span key={j}>{v}</span>)}</Fragment>)}</div>
+ const checks=(group:string,label:string,columns:[string,(r:typeof security[number])=>React.ReactNode][])=>{
+   if(d?.errors.includes('targets')||d?.errors.includes(group))
+     return <h2 className="warn">{d?.errors.includes('targets')?'Targets':group} query failed · see Alerts</h2>
+   if(!hosts.some(h=>state(h)==='up'))return <h2>No host exporters reporting · see Services</h2>
+   const rows=security.map(r=>({host:r.h,cells:columns.map(([,render])=>render(r))}))
+     .filter(r=>r.cells.some(v=>v!=null))
+   const active=columns.map((_,i)=>i).filter(i=>rows.some(r=>r.cells[i]!=null))
+   if(!rows.length)return <article><h2>No {label} reports</h2><p>{hosts.filter(h=>state(h)==='up').length} hosts online · No current measurements for this view</p></article>
+   return <><div className="legend">{rows.length} / {hosts.length} hosts reporting · {active.length} / {columns.length} signals · — means no sample</div>
+     {table(['Host',...active.map(i=>columns[i][0])],rows.map(r=>[r.host,...active.map(i=>r.cells[i]??'—')]))}</>
+ }
+ const evidence=(at:number,goal:number)=>!Number.isFinite(at)?null:now<at?<b className="warn">Clock skew</b>:now-at>goal?<b className="warn">Overdue · {age(now-at)}</b>:age(now-at)
  const body=()=>{
  switch(page){
  case 0:return <div className="six">
- <Tile name="Scrape targets" value={d?.errors.includes('targets')?'Unknown':(targets.length-broken.length)+' / '+targets.length} kind={broken.length?'warn':'good'} hint={roles.monitor+" · Prometheus"} click={()=>go(4)}/>
+ <Tile name="Scrape targets" value={d?.errors.includes('targets')?'Query failed':(targets.length-broken.length)+' / '+targets.length} kind={broken.length||d?.errors.includes('targets')?'warn':'good'} hint={roles.monitor+" · Prometheus"} click={()=>go(4)}/>
  <Tile name="Compute" value={hosts.filter(h=>state(h)==='up').length+' / '+hosts.length} hint="Linux hosts reporting" click={()=>go(1)}/>
  <Tile name="Attention" value={String(issues.length)} kind={issues.length?'warn':'good'} hint="Alerts and local checks" click={()=>go(12)}/>
- <Tile name={roles.storage+" · ZFS"} value={poolState} hint={num(pool.free/2**40,' TiB free',2)} click={()=>go(3)}/>
+ <Tile name={roles.storage+" · ZFS"} value={poolState} kind={pool.online===0?'bad':''} hint={Number.isFinite(pool.free)?num(pool.free/2**40,' TiB free',2):'Pool health'} click={()=>go(3)}/>
  <Tile name={roles.nas+" · SNMP"} value={nas} kind={tone(nas)} hint={'Agent uptime  '+uptime} click={()=>go(3)}/>
- <Tile name="Security coverage" value={covered+' / '+hosts.length*5} hint="Reported host checks · tap for gaps" kind={covered<hosts.length*5?'warn':''} click={()=>go(9)}/>
+ <Tile name="Security coverage" value={d?.errors.includes('security')?'Query failed':covered?covered+' / '+hosts.length*5:'No reports'} hint="Host checks reporting"  click={()=>go(9)}/>
  </div>
  case 1:return table(['Host','Scrape','CPU · 2m','Memory','Load · 1m','Uptime'],hosts.map(h=>[h,<Tag s={state(h)}/>,<Meter v={node(h).cpu}/>,<Meter v={node(h).ram}/>,num(node(h).load,'',2),age(node(h).boot)]))
  case 2:return table(['Host · filtered interfaces','Receive · Mb/s','Transmit · Mb/s','Scrape age'],hosts.map(h=>[h,num(node(h).rx,'',3),num(node(h).tx,'',3),age(now-(find(h)?.stamp??NaN))]))
  case 3:return <div className="three">
  <article><h2>{roles.storage} <Tag s={state(roles.storage)}/></h2>
- <p>ZFS pools <em>{poolState}</em></p><p>Free / total TiB <em>{num(pool.free/2**40,'',2)} / {num(pool.size/2**40,'',2)}</em></p>
+ <p>ZFS pools <em>{poolState}</em></p>{recent(poolAt)&&<><p>Free / total TiB <em>{num(pool.free/2**40,'',2)} / {num(pool.size/2**40,'',2)}</em></p>
  <p>Read / write / checksum <em>{[pool.read,pool.write,pool.checksum].map(x=>num(x)).join(' / ')}</em></p>
- <p>SMART / collection <em>{flag(smart.smart)} / {flag(smart.collected)}</em></p>
- <p>Pending / hottest <em>{num(smart.pending)} / {num(smart.hot,' °C')}</em></p>
- <small>ZFS {age(now-poolAt)} · SMART {age(now-z.storageAt)} · Dataset {num(pool.available/2**40," TiB",1)}</small></article>
+ <p>Dataset available <em>{num(pool.available/2**40," TiB",1)}</em></p>
+ <small>Pool report · {age(now-poolAt)}</small></>}</article>
  <article><h2>{roles.nas} <Tag s={nas}/></h2>
  <p>Exporter <Tag s={ex}/></p><p>Agent uptime <em>{uptime}</em></p>
  <p>Scrape <em>{nas==='up'?num((nasTarget?.seconds??NaN)*1000,' ms',2):'—'}</em></p>
  <p>Samples / retries <em>{nas==='up'?num(nasTarget!.samples):'—'} / {num(q.retries)}</em></p>
- <p>Sample age <em>{age(now-(nasTarget?.stamp??NaN))}</em></p><small>RAID and capacity unavailable</small></article>
- <article><h2>{roles.secondary} <b className="warn">Unmonitored</b></h2><p>No target in inventory</p><small>Drive and array state unknown</small></article></div>
+ <p>Sample age <em>{age(now-(nasTarget?.stamp??NaN))}</em></p><small>SNMP agent · uptime and scrape health</small></article>
+ <article><h2>Disk health · {roles.storage}</h2>
+ {recent(z.storageAt)?<>
+ <p>SMART <em>{flag(smart.smart)}</em></p><p>Collection <em>{flag(smart.collected)}</em></p>
+ <p>Pending sectors <em>{num(smart.pending)}</em></p><p>Hottest disk <em>{num(smart.hot,' °C')}</em></p>
+ <small>Disk report · {age(now-z.storageAt)}</small></>:<p>{!storageUp?'Storage source unavailable':!Number.isFinite(z.storageAt)?'No SMART report':now<z.storageAt?'Clock skew':'Stale report · '+age(now-z.storageAt)}</p>}</article></div>
  case 4:return <div className="services">{targets.map(t=><section key={t.job+t.host}><strong>{t.host}<Tag s={t.state}/></strong><small>{t.job} · {age(now-t.stamp)}</small></section>)}</div>
  case 5:return <div className="three"><Tile name="Home Assistant" value={state(roles.automation,'homeassistant')} hint={roles.automation+" · scrape status"}/><Tile name="Entity availability" value={num(home.available)+' / '+num(home.entities)} hint="Reported available / total"/><Tile name="Binary sensors" value={num(home.binary)} hint="Reporting series"/></div>
  case 6:return table(['cAdvisor','Scrape','Image series','CPU cores · 2m','Working set'],targets.filter(t=>t.job==='cadvisor').map(t=>t.host).map(h=>{const s=state(h,'cadvisor'),v=s==='up'?stats(h):{};return [h,<Tag s={s}/>,num(v.count),num(v.cores,'',2),num(v.working,' GiB',2)]}))
  case 7:return <div className="three"><Tile name={roles.ai+" · host"} value={state(roles.ai)} hint="Inference service unmonitored"/><Tile name="CPU / memory" value={num(ai.cpu,'%')+' / '+num(ai.ram,'%')} hint={'Load  '+num(ai.load,'',2)}/><Tile name="Peak hwmon sensor" value={num(ai.temp,' °C',1)} hint="Hailo telemetry unavailable"/></div>
  case 8:return ha&&d?.power.length?<div className="power">{d.power.map(([name,v],i)=><section key={i}><small>{name}</small><strong>{num(v,' W',1)}</strong></section>)}</div>:<h2>No current Home Assistant power readings</h2>
- case 9:return <><div className="legend">SSH failures / accepts in 15m · APT includes all updates · dash means unknown</div>{table(['Host','APT','Reboot','Clock','Textfile','SSH − / +'],security.map(({h,m,failures,accepted})=>[h,num(m.updates),mark(m.reboot,1,'No','Due'),mark(m.clock,0,'Synced','Unsynced'),mark(m.fileError,1,'OK','Error'),<>{metric(failures,5)} / {num(accepted)}</>]))}</>
- case 10:return <>{table(['Host','Root free','Root mode','OOM · 1h','Failed units','Conntrack','NIC errs · 1h'],security.map(({h,m})=>[h,<span className={m.freeRoot<10?'bad':''}>{num(m.freeRoot,'%')}</span>,mark(m.readonly,1,'RW','RO'),metric(m.oom,1),metric(m.failed,1),metric(m.ct,85,'%'),metric(m.linkErrors,1)]))}</>
- case 11:return <><div className="legend">Reported evidence only · backup goal 36h · verified restore goal 90 days</div>{table(['Host','Last backup','Last restore test','Evidence'],security.map(({h,m})=>[h,age(now-m.backupAt),age(now-m.restoreAt),!Number.isFinite(m.backupAt)||!Number.isFinite(m.restoreAt)?'Incomplete':now<m.backupAt||now<m.restoreAt?'Clock skew':now-m.backupAt>129600||now-m.restoreAt>7776000?'Overdue':'Within goals']))}</>
- default:return <><div className="legend">Local checks and Prometheus alerts · {hosts.length*5-covered} host checks unknown · {security.filter(r=>!Number.isFinite(r.m.restoreAt)).length} hosts without restore evidence</div>{issues.length?table(['Source','Host or check','State'],issues.map(([x,y,s])=>[x,y,<Tag s={s}/>])):<h2>No active findings in reporting sources</h2>}</>
+ case 9:return checks('security','security',[
+   ['APT updates',({m})=>Number.isFinite(m.updates)?num(m.updates):null],
+   ['Reboot',({m})=>Number.isFinite(m.reboot)?mark(m.reboot,1,'No','Due'):null],
+   ['Clock',({m})=>Number.isFinite(m.clock)?mark(m.clock,0,'Synced','Unsynced'):null],
+   ['Textfile',({m})=>Number.isFinite(m.fileError)?mark(m.fileError,1,'OK','Error'):null],
+   ['SSH − / + · 15m',({failures,accepted})=>[failures,accepted].some(Number.isFinite)?<>{metric(failures,5)} / {num(accepted)}</>:null]
+ ])
+ case 10:return checks('resilience','resilience',[
+   ['Root free',({m})=>Number.isFinite(m.freeRoot)?<span className={m.freeRoot<10?'bad':''}>{num(m.freeRoot,'%')}</span>:null],
+   ['Root mode',({m})=>Number.isFinite(m.readonly)?mark(m.readonly,1,'RW','RO'):null],
+   ['OOM · 1h',({m})=>Number.isFinite(m.oom)?metric(m.oom,1):null],
+   ['Failed units',({m})=>Number.isFinite(m.failed)?metric(m.failed,1):null],
+   ['Conntrack',({m})=>Number.isFinite(m.ct)?metric(m.ct,85,'%'):null],
+   ['NIC errs · 1h',({m})=>Number.isFinite(m.linkErrors)?metric(m.linkErrors,1):null]
+ ])
+ case 11:return checks('security','recovery',[
+   ['Backup age · goal 36h',({m})=>evidence(m.backupAt,36*3600)],
+   ['Restore test age · goal 90d',({m})=>evidence(m.restoreAt,90*86400)]
+ ])
+ default:return <><div className="legend">Prometheus alerts and local findings · {covered} / {hosts.length*5} security checks reporting</div>{issues.length?table(['Source','Host or check','State'],issues.map(([x,y,s])=>[x,y,<Tag s={s}/>])):<h2>No active findings in reporting sources</h2>}</>
  }}
  return <><header><h1><svg width="32" height="30" viewBox="0 0 32 30" fill="none" stroke="currentColor" strokeWidth="3"><path d="M2 27V11l7-6 7 6v16M16 11l7-6 7 6v16M2 19h28"/></svg> GAMEHENDGE</h1><h2>{pages[page]}</h2><button className="quick" onClick={()=>go(0)}>Home</button><button className="quick" onClick={()=>go(9)}>Security</button><button className={'quick '+(issues.length?'warn':'')} onClick={()=>go(12)}>Alerts {d?issues.length:'—'}</button><span className={summary==='Data live'?'good':'warn'}>● {summary} {d?age(Math.max(0,now-d.at)):''}</span><time>{new Date(now*1000).toLocaleTimeString('en-US',{hour12:false})}</time></header>
- <main key={page}>{d?body():<article><h2>{summary}</h2><p>Waiting for a fresh snapshot · automatic retry</p></article>}</main>
+ <main key={page}>{d&&!d.roles?<article><h2>Console update required</h2><p>The running API lacks host roles. Upgrade the service and refresh this page.</p></article>:d?body():<article><h2>{summary}</h2><p>Waiting for a fresh snapshot · automatic retry</p></article>}</main>
  <nav onTouchStart={e=>{const t=e.touches[0];start.current=e.touches.length===1?[t.clientX,t.clientY]:null}}
  onTouchMove={e=>{if(e.touches.length!==1)start.current=null}} onTouchCancel={()=>start.current=null}
  onTouchEnd={e=>{if(!start.current)return;const [x,y]=start.current;start.current=null;const t=e.changedTouches[0],dx=t.clientX-x;if(Math.abs(dx)>Math.max(40,Math.abs(t.clientY-y))){e.preventDefault();rotate(dx>0?-1:1)}}}>

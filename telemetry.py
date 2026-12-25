@@ -200,7 +200,7 @@ def assemble(results, now):
         targets.append({**t, **row, "state": state})
     return dict(
         at=now,
-        release="0.2.0",
+        release="0.2.1",
         zfsSource=os.getenv("ZFS_TIMESTAMP_SOURCE", "auto"),
         roles=roles,
         targets=targets,

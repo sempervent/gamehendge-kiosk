@@ -108,7 +108,7 @@ check_new(){
   curl -fsS --max-time 20 "$url/api/status" | python3 -c '
 import json,sys
 d=json.load(sys.stdin)
-if not d.get("roles") or d.get("release") != "0.2.0":
+if not d.get("roles") or d.get("release") != "0.2.1":
     sys.exit("Expected configured runtime roles and current backend.")
 print("Configured runtime verified.")
 '
