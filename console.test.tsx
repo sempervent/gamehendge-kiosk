@@ -122,12 +122,12 @@ it('reports QNAP vendor volume health and capacity without claiming RAID health'
  const {inventory,overall}=await import('./Storage')
  const target={host:'archive',job:'qnap',stamp:2000,state:'up',seconds:.02,samples:15}
  const pool={host:'archive',job:'qnap',name:'Data',extra:'QNAP 3',kind:'Volume',fields:{size:4096,free:1024,state:'Ready'} as any}
- const [row]=inventory([pool],[target],'node',2000,[])
+ const row=inventory([pool],[target],'node',2000,[]).find(r=>r.kind==='Volume')!
  expect(row.status).toBe('READY')
  expect(row.percent).toBe(75)
- expect(row.note).toContain('RAID health not measured')
+ expect(row.note).toContain('RAID health')
  expect(overall([row])).toBe('Healthy')
- const [legacy]=inventory([{...pool,fields:{totalText:'7.20 TB',freeText:'2.80 TB',state:'Ready'} as any}],[target],'node',2000,[])
+ const legacy=inventory([{...pool,fields:{totalText:'7.20 TB',freeText:'2.80 TB',state:'Ready'} as any}],[target],'node',2000,[]).find(r=>r.kind==='Volume')!
  expect(legacy.percent).toBeNull()
  expect(legacy.details).toContainEqual(['Total (reported)','7.20 TB'])
 })
@@ -189,5 +189,74 @@ it('drills from host storage into a pool dataset and member disk',async()=>{
  expect(div.querySelector('article')?.textContent).toContain('shared')
  await act(async()=>[...div.querySelectorAll('.storelist button')].find(b=>b.textContent?.includes('wwn-aaa'))!.click())
  expect(div.querySelector('article')?.textContent).toContain('Checksum errors')
+ await act(async()=>root.unmount())
+})
+
+it('keeps QNAP system filesystems accessible without treating them as user volumes',async()=>{
+ const {inventory,overall}=await import('./Storage')
+ const target={host:'archive',job:'qnap',stamp:2000,state:'up',seconds:.02,samples:15}
+ const volume={host:'archive',job:'qnap',name:'/share/CACHEDEV1_DATA',extra:'52',kind:'Volume',fields:{units:65536,blocks:1000,usedBlocks:400}}
+ const system={host:'archive',job:'qnap',name:'/mnt/ext',extra:'45',kind:'Filesystem',fields:{units:4096,blocks:100,usedBlocks:97}}
+ const zero={host:'archive',job:'qnap',name:'/proc',extra:'32',kind:'Filesystem',fields:{units:4096,blocks:0,usedBlocks:0}}
+ const rows=inventory([volume,system,zero],[target],'node',2000,[])
+ expect(rows.find(r=>r.name==='/share/CACHEDEV1_DATA')!.kind).toBe('Volume')
+ expect(rows.find(r=>r.name==='/proc')!.percent).toBe(0)
+ expect(rows.find(r=>r.kind==='Appliance')!.status).toBe('Reachable')
+ expect(overall(rows.filter(r=>r.kind!=='Filesystem'))).toBe('Capacity only')
+})
+
+it('reports degraded RAID separately from a healthy volume',async()=>{
+ const {inventory,overall}=await import('./Storage')
+ const target={host:'archive',job:'qnap',stamp:2000,state:'up',seconds:.02,samples:15}
+ const volume={host:'archive',job:'qnap',name:'Data',extra:'QNAP 1',kind:'Volume',fields:{size:4096,free:2048,state:'Ready'} as any}
+ const raid={host:'archive',job:'qnap',name:'RAID 1',extra:'QNAP raid 1',kind:'RAID',fields:{size:8000,free:1000,state:'Degraded'} as any}
+ const rows=inventory([volume,raid],[target],'node',2000,[])
+ expect(rows.find(r=>r.kind==='Volume')!.status).toBe('READY')
+ expect(rows.find(r=>r.kind==='RAID')!.status).toBe('DEGRADED')
+ expect(overall(rows)).toBe('Fault')
+})
+
+it('reports a failed QNAP disk as a storage fault',async()=>{
+ const {inventory,overall}=await import('./Storage')
+ const target={host:'archive',job:'qnap',stamp:2000,state:'up',seconds:.02,samples:15}
+ const volume={host:'archive',job:'qnap',name:'Data',extra:'QNAP 1',kind:'Volume',fields:{size:4096,free:2048,state:'Ready'} as any}
+ const disk={host:'archive',job:'qnap',name:'HDD1',extra:'QNAP disk 1',kind:'Disk',fields:{size:500,state:'FAILED',smartText:'ERROR'} as any}
+ const rows=inventory([volume,disk],[target],'node',2000,[])
+ expect(rows.find(r=>r.kind==='Volume')!.status).toBe('READY')
+ expect(rows.find(r=>r.kind==='Disk')!.status).toBe('FAILED')
+ expect(overall(rows)).toBe('Fault')
+})
+
+it('does not treat a stale SNMP target as healthy storage',async()=>{
+ const {inventory,overall}=await import('./Storage')
+ const target={host:'archive',job:'qnap',stamp:100,state:'stale',seconds:.02,samples:15}
+ const volume={host:'archive',job:'qnap',name:'Data',extra:'QNAP 1',kind:'Volume',fields:{size:4096,free:2048,state:'Ready'} as any}
+ const rows=inventory([volume],[target],'node',2000,[])
+ expect(rows.find(r=>r.kind==='Volume')!.status).toBe('stale')
+ expect(overall(rows)).toBe('Check')
+})
+
+it('drills into a QNAP appliance volume and keeps system filesystems behind a control',async()=>{
+ Object.assign(globalThis,{IS_REACT_ACT_ENVIRONMENT:true})
+ const stamp=Date.now()/1000
+ const targets=[{host:'nas-example',job:'qnap',state:'up',stamp,interval:120}]
+ vi.stubGlobal('fetch',async()=>({ok:true,json:async()=>({
+  targets,at:stamp,errors:[],roles:{storage:'node',nas:'nas-example'},
+  stores:[
+   {host:'nas-example',job:'qnap',kind:'Volume',name:'DataVol',extra:'QNAP 1',fields:{size:4096,free:1024,state:'Ready'}},
+   {host:'nas-example',job:'qnap',kind:'Filesystem',name:'/mnt/ext',extra:'45',fields:{units:4096,blocks:100,usedBlocks:10}}
+  ],
+  stats:{nas:{uptime:7200,uptimeStamp:stamp}},alerts:[],power:[]
+ })}))
+ const div=document.createElement('div'),root=createRoot(div)
+ await act(async()=>root.render(<Console/>))
+ await act(async()=>[...div.querySelectorAll('nav button')].find(b=>b.textContent==='Storage')!.click())
+ expect(div.textContent).toContain('DataVol')
+ expect(div.textContent).toContain('System filesystems')
+ expect(div.textContent).not.toContain('/mnt/ext')
+ await act(async()=>[...div.querySelectorAll('.storelist button')].find(b=>b.textContent?.includes('System filesystems'))!.click())
+ expect(div.textContent).toContain('/mnt/ext')
+ await act(async()=>[...div.querySelectorAll('.storelist button')].find(b=>b.textContent?.includes('DataVol'))!.click())
+ expect(div.querySelector('article')?.textContent).toContain('DataVol')
  await act(async()=>root.unmount())
 })
