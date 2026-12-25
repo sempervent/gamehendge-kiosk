@@ -6,3 +6,13 @@
 !telemetry.py
 !stores.py
 !qnap.py
+!ops.py
+!ops_eval.py
+!ops_policy.py
+!ops_resources.py
+!ops_rules.py
+!ops_incidents.py
+!ops_forecast.py
+!ops_runbooks.py
+!ops-policy.example.json
+!runbooks/

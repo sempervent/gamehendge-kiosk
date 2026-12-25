@@ -6,7 +6,7 @@ from urllib.request import urlopen
 
 with urlopen("http://127.0.0.1:8787/api/status", timeout=25) as response:
     d = json.load(response)
-if d.get("release") != "0.5.4":
+if d.get("release") != "0.6.1":
     raise SystemExit(
         "Console upgrade not confirmed. Check /api/status and the running service."
     )

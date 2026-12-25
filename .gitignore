@@ -1,4 +1,6 @@
 .env
+ops-policy.json
+*.sqlite
 node_modules/
 __pycache__/
 .pytest_cache/

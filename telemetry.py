@@ -43,8 +43,12 @@ groups = {
         cpu='100 * (1 - avg by(host)(rate(node_cpu_seconds_total{job="node-exporter",mode="idle"}[2m])))',
         ram=f"100 * (1 - node_memory_MemAvailable_bytes{node} / node_memory_MemTotal_bytes{node})",
         load="node_load1" + node,
+        cpus='count by(host)(node_cpu_seconds_total{job="node-exporter",mode="idle"})',
         boot="time() - node_boot_time_seconds" + node,
         temp="max by(host)(node_hwmon_temp_celsius" + node + ")",
+        iowait='100 * avg by(host)(rate(node_cpu_seconds_total{job="node-exporter",mode="iowait"}[2m]))',
+        throttle1h="sum by(host)(increase(node_cpu_package_throttles_total" + node + "[1h]))",
+        fan="max by(host)(node_hwmon_fan_rpm" + node + ")",
     ),
     "network": {
         key: "sum by(host)(rate(node_network_"
@@ -129,13 +133,39 @@ def query(fields):
     return rows
 
 
+def query_raw(expr):
+    req = Request(
+        PROM + "/api/v1/query",
+        data=urlencode({"query": expr, "timeout": "5s"}).encode(),
+    )
+    with urlopen(req, timeout=7) as r:
+        result = json.load(r)
+    if result["status"] != "success":
+        raise ValueError("incomplete response")
+    rows = []
+    for item in result["data"]["result"]:
+        value = float(item["value"][1])
+        if math.isfinite(value):
+            rows.append((item["metric"], value, float(item["value"][0])))
+    return rows
+
+
+def classify_sensor(chip, sensor, label=""):
+    try:
+        from ops_eval import classify_sensor as classify
+
+        return classify(chip, sensor, label)
+    except Exception:
+        return "unclassified"
+
+
 def assemble(results, now):
     raw = {}
     stats = {}
     alerts = []
     power = []
     for group, rows in results.items():
-        if group == "storage":
+        if group in ("storage", "sensors", "haEntities"):
             continue
         for key, m, v in rows:
             h = m.get("host", "")
@@ -188,34 +218,128 @@ def assemble(results, now):
     items, clocks = stores.inventory_rows(results.get("storage", []), targets, mode, now)
     if clocks or items:
         stats["storage"] = clocks
+    sensors = results.get("sensors") or []
+    ha_entities = results.get("haEntities") or []
     return dict(
         stores=items,
         at=now,
-        release="0.5.4",
+        release="0.6.1",
         zfsSource=os.getenv("ZFS_TIMESTAMP_SOURCE", "auto"),
         roles=roles,
         targets=targets,
         stats=stats,
         power=power,
         alerts=alerts,
+        sensors=sensors,
+        haEntities=ha_entities,
         errors=sorted(set(groups) - results.keys()),
     )
+
+
+def _sensors():
+    labels = {}
+    try:
+        for metric, _, _ in query_raw('node_hwmon_sensor_label{job="node-exporter"}'):
+            labels[(metric.get("host"), metric.get("chip"), metric.get("sensor"))] = metric.get(
+                "label", ""
+            )
+    except Exception as error:
+        logging.warning("sensor labels unavailable: %s", error)
+    rows = []
+    for metric, value, stamp in query_raw('node_hwmon_temp_celsius{job="node-exporter"}'):
+        label = labels.get((metric.get("host"), metric.get("chip"), metric.get("sensor")), "")
+        rows.append(
+            {
+                "host": metric.get("host"),
+                "chip": metric.get("chip"),
+                "sensor": metric.get("sensor"),
+                "label": label,
+                "value": value,
+                "at": stamp,
+                "class": classify_sensor(metric.get("chip"), metric.get("sensor"), label),
+            }
+        )
+    try:
+        for metric, value, stamp in query_raw('node_thermal_zone_temp{job="node-exporter"}'):
+            label = metric.get("type") or ""
+            rows.append(
+                {
+                    "host": metric.get("host"),
+                    "chip": "thermal_zone_" + str(metric.get("zone") or ""),
+                    "sensor": metric.get("zone"),
+                    "label": label,
+                    "value": value,
+                    "at": stamp,
+                    "class": classify_sensor(label, metric.get("zone"), label),
+                }
+            )
+    except Exception as error:
+        logging.warning("thermal zones unavailable: %s", error)
+    return rows
+
+
+def _ha_entities():
+    updated = {}
+    try:
+        for metric, value, _ in query_raw("homeassistant_last_updated_time_seconds"):
+            updated[metric.get("entity")] = value
+    except Exception as error:
+        logging.warning("home assistant freshness unavailable: %s", error)
+    rows = []
+    for metric, value, stamp in query_raw("homeassistant_entity_available"):
+        entity = metric.get("entity")
+        rows.append(
+            {
+                "host": metric.get("host"),
+                "entity": entity,
+                "friendlyName": metric.get("friendly_name"),
+                "domain": metric.get("domain"),
+                "available": value,
+                "updatedAt": updated.get(entity),
+                "at": stamp,
+            }
+        )
+    return rows
 
 
 def refresh():
     results = {}
     with ThreadPoolExecutor(max_workers=5) as pool:
         jobs = {k: pool.submit(query, v) for k, v in groups.items()}
+        jobs["sensors"] = pool.submit(_sensors)
+        jobs["haEntities"] = pool.submit(_ha_entities)
         for group, job in jobs.items():
             try:
                 results[group] = job.result()
             except Exception as error:
                 logging.warning("%s unavailable: %s", group, error)
-    return assemble(results, time.time())
+    assembled = assemble(results, time.time())
+    extra_errors = [name for name in ("sensors", "haEntities") if name not in results]
+    if extra_errors:
+        assembled["errors"] = sorted(set(assembled.get("errors") or []) | set(extra_errors))
+    return assembled
 
 
 def snapshot():
     with lock:
         if time.time() - cache.get("at", 0) >= 15:
             cache.update(refresh())
+            try:
+                import ops
+
+                cache["operations"] = ops.evaluate(cache)
+            except Exception as error:
+                logging.warning("operations unavailable: %s", error)
+                cache["operations"] = {
+                    "schema": "gamehendge.operations.v1",
+                    "engine": {"state": "failed", "error": str(error)},
+                    "assessment": "Intelligence evaluation failed",
+                    "counts": {},
+                    "queue": [],
+                    "incidents": [],
+                    "resources": [],
+                    "events": [],
+                    "forecasts": {},
+                    "limitations": ["Existing monitoring views remain available."],
+                }
         return cache.copy()
