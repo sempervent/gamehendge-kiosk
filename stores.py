@@ -267,6 +267,11 @@ def inventory_rows(rows, targets, mode, now=None):
             extra = m.get("fstype", "")
             if extra == "zfs":
                 extra += " · " + m.get("device", "")
+            elif extra in ("cifs", "smb3"):
+                device = str(m.get("device") or "").rstrip("/").rstrip("\\")
+                share = device.split("/")[-1].split("\\")[-1] if device else ""
+                if share:
+                    extra += " · share:" + share
         elif key in KIND:
             kind = KIND[key]
             device = next(

@@ -148,6 +148,72 @@ def evaluation(**kwargs):
     return kwargs
 
 
+WHY_BY_RULE = {
+    "GH.CAP.VOLUME": "Capacity pressure can stop writes even when the device still reports online.",
+    "GH.CAP.POOL": "Capacity pressure can stop writes even when the pool still reports online.",
+    "GH.CAP.FS": "Capacity pressure can stop writes even when the filesystem still reports mounted.",
+    "GH.QNAP.STATE": "A vendor WARNING can hide an independent appliance condition and must be inspected with current evidence.",
+    "GH.QNAP.COVERAGE": "Missing RAID and disk tables leave appliance health unknown.",
+    "GH.HOST.TEMP": "Sustained CPU temperature above operator policy can cause throttling or instability.",
+    "GH.HOST.TEMP.HIST": "Repeated excursions can indicate cooling or workload issues even after temperature recovers.",
+    "GH.MON.TARGET": "A monitoring-path failure hides current health; it is not proof of hardware failure.",
+    "GH.MON.WRITER": "A stale legacy writer is a coverage and cleanup question, not proof that storage telemetry is lost.",
+    "GH.SEC.SSH.COVERAGE": "Missing SSH telemetry is a coverage gap, not an authentication burst.",
+    "GH.BKP.EVIDENCE": "Missing backup evidence means recovery readiness cannot be confirmed.",
+    "GH.BKP.RESTORE.MISSING": "Missing restore verification evidence means restore readiness cannot be confirmed.",
+    "GH.BKP.RESTORE": "An overdue restore test leaves recovery unverified even if backups exist.",
+    "GH.IOT.BACKUP": "Without backup evidence, recovery readiness for Home Assistant cannot be confirmed.",
+    "GH.AI.COVERAGE": "Without inference telemetry, service health and model availability stay unknown.",
+    "GH.SMART.AGE": "Aging disks increase maintenance planning need without proving current failure.",
+    "GH.SMART.CRC": "SATA CRC errors indicate a transport problem, not proven media failure.",
+    "GH.ZFS.ERROR.HIST": "Historical checksum errors remain maintenance evidence while the pool stays online.",
+    "GH.DISK.MAINT": "Related checksum and CRC counters on one disk need inspection without assuming causation.",
+    "GH.ZFS.POOL": "A pool that is not ONLINE can lose redundancy or availability.",
+    "GH.SMART.HEALTH": "A failed SMART health check is a disk reliability risk.",
+}
+
+
+def fill_why(finding):
+    why = str(finding.get("why") or "").strip()
+    if why and why != "This condition needs operator review.":
+        finding["why"] = why
+        return finding
+    finding["why"] = WHY_BY_RULE.get(
+        finding.get("ruleId"),
+        finding.get("impact")
+        or "This condition can hide a real fault or leave recovery unverified.",
+    )
+    return finding
+
+
+def recover_threshold(severity, policy, resource=None):
+    capacity = policy.get("capacity") or {}
+    hysteresis = float(capacity.get("recoverHysteresis", 3))
+    recover = dict(capacity.get("recover") or {})
+    override = ((capacity.get("resources") or {}).get(resource or "") or {})
+    if override.get("recoverBelow") is not None:
+        return float(override["recoverBelow"])
+    mapping = {"P1": "critical", "P2": "urgent", "P3": "warning", "P4": "advisory"}
+    key = mapping.get(severity, "advisory")
+    if override.get(key) is not None:
+        return max(float(override[key]) - hysteresis, 0)
+    if recover.get(key) is not None:
+        return float(recover[key])
+    activation = {"critical": 95, "urgent": 90, "warning": 85, "advisory": 75}[key]
+    return max(activation - hysteresis, 0)
+
+
+def share_name(device):
+    text = str(device or "")
+    if text.startswith("share:"):
+        return text.split(":", 1)[-1]
+    if text.startswith("//") and "/" in text[2:]:
+        return text.rstrip("/").split("/")[-1]
+    if text.startswith("\\\\") and "\\" in text[2:]:
+        return text.rstrip("\\").split("\\")[-1]
+    return ""
+
+
 def fill_actions(finding, books=None):
     if finding.get("state") not in ACTIONABLE_STATES:
         finding["actionable"] = False

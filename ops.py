@@ -216,6 +216,7 @@ def attach_runbooks(findings):
             if not finding.get("diagnostics"):
                 finding["diagnostics"] = list(book.get("diagnostics") or [])
         ops_eval.fill_actions(finding, list(books.values()))
+        ops_eval.fill_why(finding)
     return findings
 
 
@@ -246,9 +247,15 @@ def prioritize(incidents):
     return visible
 
 
+def _ident(row):
+    return row.get("id") or f"{row.get('ruleId')}:{row.get('resourceId')}"
+
+
 def summarize(incidents, findings, resources, events, engine):
+    for row in incidents:
+        row.setdefault("id", _ident(row))
     active = prioritize(incidents)
-    unique = {row["id"]: row for row in active}
+    unique = {_ident(row): row for row in active}
     rows = list(unique.values())
     counts = {
         "critical": sum(1 for row in rows if row.get("severity") == "P1"),
@@ -286,6 +293,59 @@ def summarize(incidents, findings, resources, events, engine):
             "Forecasts are withheld when history is insufficient.",
             "Missing telemetry is not treated as healthy.",
             "Absence of a finding is not evidence of recovery.",
+            "Queryable Prometheus history currently supports about one day, not 7-day or 30-day forecasts.",
+        ],
+        "reconciliation": _reconciliation(incidents, rows, engine.get("evaluatedAt")),
+    }
+
+
+def _reconciliation(incidents, queue, now):
+    now = now or time.time()
+    resolved = [
+        row
+        for row in incidents
+        if row.get("state") == "Resolved" and row.get("resolvedAt")
+    ]
+    resolved.sort(key=lambda row: row.get("resolvedAt") or 0, reverse=True)
+    return {
+        "newlyDetected": [
+            _ident(row)
+            for row in queue
+            if now - (row.get("firstObserved") or now) <= 6 * 3600
+        ],
+        "investigating": [
+            _ident(row)
+            for row in queue
+            if row.get("queue") == "Investigate"
+        ],
+        "recovering": [
+            _ident(row)
+            for row in queue
+            if row.get("state") == "Recovering"
+        ],
+        "recentlyResolved": [
+            {
+                "id": row.get("id"),
+                "title": row.get("title"),
+                "resolvedAt": row.get("resolvedAt"),
+                "originalObservation": row.get("originalObservation") or [],
+                "latestObservation": row.get("resolutionEvidence")
+                or row.get("latestObservation")
+                or [],
+                "recovery": row.get("recovery"),
+                "operatorRecord": row.get("operatorRecord"),
+            }
+            for row in resolved[:8]
+        ],
+        "maintenance": [
+            _ident(row)
+            for row in queue
+            if row.get("queue") == "Schedule maintenance"
+        ],
+        "coverage": [
+            _ident(row)
+            for row in queue
+            if row.get("queue") in ("Improve monitoring", "Improve monitoring coverage")
         ],
     }
 

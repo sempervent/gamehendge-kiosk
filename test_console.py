@@ -32,6 +32,10 @@ def test_failure():
 def test_api(monkeypatch, tmp_path):
     monkeypatch.setenv("INCIDENT_DB", str(tmp_path / "incidents.sqlite"))
     def mock(req, timeout):
+        if getattr(req, "data", None) is None:
+            return io.BytesIO(
+                json.dumps(dict(status="success", data=dict(activeTargets=[]))).encode()
+            )
         assert b"query=" in req.data
         return io.BytesIO(
             json.dumps(dict(status="success", data=dict(result=[]))).encode()

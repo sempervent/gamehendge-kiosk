@@ -1,6 +1,6 @@
 # Operational intelligence
 
-Release 0.6.1 hardens the deterministic, local-first intelligence engine introduced in 0.6.0. The console still reads Prometheus. It now interprets those measurements as explicit rule evaluations, persistent incidents, evidence and recommended operator actions.
+Release 0.6.2 reconciles operational findings against live telemetry. The console still reads Prometheus. It interprets those measurements as explicit rule evaluations, persistent incidents, evidence and recommended operator actions.
 
 The engine does not execute remediation. It does not call an external model. Missing telemetry stays unknown.
 
@@ -58,13 +58,13 @@ Native systemd uses `StateDirectory=gamehendge-console`, which maps to `/var/lib
 
 Schema version 1 stores incident payloads and a bounded event log. Resolved incidents and events older than `retentionDays` are removed. The Prometheus time-series database is not copied.
 
-Acknowledgement mutations are not exposed. The API remains read-only.
+Acknowledgement mutations are not exposed. The API remains read-only. Operator completion is recorded with `ops_complete.py` into a private state file.
 
 ## Capacity and forecasting
 
-Capacity rules use both utilization and available bytes. Default thresholds are advisory 75%, warning 85%, urgent 90% and critical 95%, with a 3-point recovery hysteresis.
+Capacity rules use both utilization and available bytes. Default thresholds are advisory 75%, warning 85%, urgent 90% and critical 95%. Recovery is severity-aware: advisory 72%, warning 82%, urgent 87% and critical 92%. An urgent finding that falls into the warning range de-escalates without changing incident identity. Resource-specific overrides are allowed in private policy.
 
-Overlapping ZFS datasets, pool mounts and QNAP representations are not summed. Root filesystems and dedicated pool or volume rows are evaluated independently.
+Overlapping ZFS datasets, pool mounts and QNAP representations are not summed. Root filesystems and dedicated pool or volume rows are evaluated independently. Private policy may confirm relationships such as a remote mount representing a logical volume. A confirmed duplicate keeps one primary capacity action and retains supporting measurements. Raw pool allocation and usable remote-mount capacity stay distinct.
 
 Forecasts use Prometheus range queries and a linear trend. A countdown is withheld when samples or the observation window are insufficient, or when the trend is flat, decreasing or unstable. Extrapolation is an estimate, not a guarantee.
 
@@ -77,7 +77,9 @@ QNAP vendor history may still be in 1024-byte units. Trend direction remains usa
 - CRC errors are treated as transport evidence.
 - A reachable exporter with a stale collector timestamp is a monitoring finding, not a hardware failure.
 - Successful QNAP SNMP collection without RAID or disk tables is a coverage gap. RAID health stays unknown.
-- A down NAS target is a monitoring-path incident. Last-known volume values are not treated as current capacity, and a failed scrape does not by itself prove the appliance is unavailable.
+- A down NAS target is a monitoring-path incident. Last-known volume values are not treated as current capacity, and a failed scrape does not by itself prove the appliance is unavailable. The volume, vendor-state and RAID-coverage evaluations remain as stale or unknown rather than disappearing from the evaluation set.
+- Missing restore verification evidence uses a distinct runbook from an overdue restore test.
+- Every actionable finding carries a why field that states the operational consequence.
 
 ## Runbooks
 
@@ -132,6 +134,6 @@ Back up `/var/lib/gamehendge-console/incidents.sqlite` or the Compose volume bef
 - Container restart counts are not assumed from cAdvisor.
 - DNS, backup, restore and SSH evidence rules activate only when those measurements exist. Missing evidence is a coverage finding.
 - Inference service metrics are not collected.
-- Forecasts need several hours of history.
+- Forecasts need several hours of history. Current queryable Prometheus history supports about one day, so 7-day and 30-day exhaustion forecasts remain withheld.
 - Correlation currently suppresses child storage evaluation when the host exporter is down. It does not invent a full dependency graph.
 - The engine is a vertical slice plus the rules supported by current measurements. It is not a complete CMDB.

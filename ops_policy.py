@@ -13,6 +13,8 @@ DEFAULTS = {
         "pool": {"advisory": 75, "warning": 85, "urgent": 90, "critical": 95},
         "filesystem": {"advisory": 75, "warning": 85, "urgent": 90, "critical": 95},
         "recoverHysteresis": 3,
+        "recover": {"advisory": 72, "warning": 82, "urgent": 87, "critical": 92},
+        "resources": {},
         "urgentFreeBytes": 50 * 1024**3,
         "criticalFreeBytes": 10 * 1024**3,
     },
@@ -43,6 +45,8 @@ DEFAULTS = {
     "expectedOffline": [],
     "criticality": {},
     "disabledRules": [],
+    "relationships": [],
+    "completions": {},
 }
 
 
@@ -80,6 +84,19 @@ def validate(policy):
         raise ValueError("expectedOffline must be a list")
     if not isinstance(policy.get("disabledRules"), list):
         raise ValueError("disabledRules must be a list")
+    recover = policy["capacity"].get("recover") or {}
+    for key in ("advisory", "warning", "urgent", "critical"):
+        number = recover.get(key)
+        if number is None:
+            continue
+        if not isinstance(number, (int, float)) or not 0 < float(number) <= 100:
+            raise ValueError(f"Invalid capacity recover {key}")
+    if not isinstance(policy["capacity"].get("resources") or {}, dict):
+        raise ValueError("capacity.resources must be an object")
+    if not isinstance(policy.get("relationships") or [], list):
+        raise ValueError("relationships must be a list")
+    if not isinstance(policy.get("completions") or {}, dict):
+        raise ValueError("completions must be an object")
     return policy
 
 
@@ -89,4 +106,16 @@ def load(path=None):
     file = Path(candidate)
     if file.is_file():
         policy = _merge(policy, json.loads(file.read_text()))
+    completions_env = os.getenv("OPS_COMPLETIONS")
+    if path is None or completions_env:
+        completions = Path(
+            completions_env
+            or Path(os.getenv("XDG_STATE_HOME", Path.home() / ".local/state"))
+            / "gamehendge-console"
+            / "completions.json"
+        )
+        if completions.is_file():
+            overlay = json.loads(completions.read_text())
+            if isinstance(overlay, dict):
+                policy["completions"] = _merge(policy.get("completions") or {}, overlay)
     return validate(policy)

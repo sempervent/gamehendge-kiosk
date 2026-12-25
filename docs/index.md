@@ -115,3 +115,7 @@ The console opens on Operations. Deterministic rules evaluate the existing snaps
 ## Release 0.6.1
 
 Incident recovery now requires fresh normal evidence. Coverage findings keep host scope. CPU temperature uses classified sensors. Non-root and CIFS capacity is evaluated. Forecast identities are validated. See [operational intelligence](intelligence.md).
+
+## Release 0.6.2
+
+Capacity recovery is severity-aware. Confirmed shared-storage relationships keep one primary capacity action. Down QNAP scrapes emit stale evaluations instead of omitting findings. Restore-missing evidence uses a distinct runbook. Operations shows a reconciliation summary. See [operational intelligence](intelligence.md).

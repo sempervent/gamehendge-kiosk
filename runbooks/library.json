@@ -881,8 +881,7 @@
         "coverage"
       ],
       "rules": [
-        "GH.BKP.EVIDENCE",
-        "GH.BKP.RESTORE.MISSING"
+        "GH.BKP.EVIDENCE"
       ],
       "description": "Backup or restore timestamps are absent.",
       "privileges": "operator",
@@ -995,6 +994,38 @@
       "remediation": "Retire the legacy writer only after coverage is established and an operator approves. Do not delete textfiles automatically.",
       "verification": "Replacement collectors remain fresh, or the operator records retirement.",
       "escalation": "Replacement collector timestamps stop advancing.",
+      "preconditions": [
+        "Fresh measurements for the affected resource"
+      ],
+      "sideEffects": "Diagnostic steps make no change.",
+      "backups": "Confirm backup readiness before any later maintenance.",
+      "maintenance": "Required only if a later change is approved.",
+      "rollback": "No change is made by the diagnostic steps.",
+      "references": [
+        "Operations incident detail"
+      ],
+      "effort": "10-30 minutes"
+    },
+    {
+      "id": "RB.BACKUP.RESTORE.MISSING",
+      "title": "Restore verification evidence missing",
+      "resourceTypes": [
+        "coverage"
+      ],
+      "rules": [
+        "GH.BKP.RESTORE.MISSING"
+      ],
+      "description": "Restore verification timestamps are absent.",
+      "privileges": "operator",
+      "risk": "read-only",
+      "diagnostics": [
+        "List uncovered hosts from the incident evidence.",
+        "Check whether restore-verification metrics exist on each host."
+      ],
+      "interpretation": "Missing restore evidence is not an overdue restore test and is not a successful restore.",
+      "remediation": "Install or repair restore-verification evidence. An overdue restore test is a separate finding.",
+      "verification": "Valid restore verification timestamps become available.",
+      "escalation": "Backup evidence is also missing.",
       "preconditions": [
         "Fresh measurements for the affected resource"
       ],

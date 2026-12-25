@@ -2,7 +2,7 @@
 
 ## Deploy and verify
 
-From an existing native clone, run git pull --ff-only, then sudo bash manage.sh upgrade. This preserves your current launcher and reads the private .env in the checkout. Reload Chromium. The legacy /healthz console field stays at 0.1.0 for older startup scripts. Use /api/status for the application release. Release 0.6.1 also exposes /api/operations. Incident history is stored in the systemd state directory and is preserved across application upgrades.
+From an existing native clone, run git pull --ff-only, then sudo bash manage.sh upgrade. This preserves your current launcher and reads the private .env in the checkout. Reload Chromium. The legacy /healthz console field stays at 0.1.0 for older startup scripts. Use /api/status for the application release. Release 0.6.2 also exposes /api/operations. Incident history is stored in the systemd state directory and is preserved across application upgrades.
 
 Optional private policy belongs in ops-policy.json or OPS_POLICY. Copy ops-policy.example.json and keep the private file out of git.
 

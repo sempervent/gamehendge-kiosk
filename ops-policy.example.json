@@ -5,6 +5,8 @@
     "pool": {"advisory": 75, "warning": 85, "urgent": 90, "critical": 95},
     "filesystem": {"advisory": 75, "warning": 85, "urgent": 90, "critical": 95},
     "recoverHysteresis": 3,
+    "recover": {"advisory": 72, "warning": 82, "urgent": 87, "critical": 92},
+    "resources": {},
     "urgentFreeBytes": 53687091200,
     "criticalFreeBytes": 10737418240
   },
@@ -38,5 +40,15 @@
     "nas-example": "high",
     "monitor-example": "high"
   },
-  "disabledRules": []
+  "disabledRules": [],
+  "relationships": [
+    {
+      "kind": "mount-represents-volume",
+      "mount": "filesystem:monitor-example:/mnt/nas",
+      "volume": "volume:nas-example:data",
+      "share": "data",
+      "confirmed": false
+    }
+  ],
+  "completions": {}
 }

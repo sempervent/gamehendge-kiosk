@@ -173,6 +173,10 @@ def _base_payload(finding, ident, previous, now, state):
         "occurrenceCount": occurrence,
         "acknowledged": previous.get("acknowledged", False) if previous else False,
         "resolvedAt": None,
+        "originalObservation": (previous or {}).get("originalObservation")
+        or finding.get("evidence")
+        or (previous or {}).get("evidence")
+        or [],
     }
     if state != "Unknown":
         payload.pop("unknownReason", None)
@@ -291,7 +295,17 @@ def reconcile(findings, now=None, path=None, retention_days=90, lifecycle=None):
                     "state": "Resolved",
                     "resolvedAt": now,
                     "lastEvaluated": now,
+                    "originalObservation": previous.get("originalObservation")
+                    or previous.get("evidence")
+                    or [],
+                    "latestObservation": finding.get("evidence") or [],
                     "resolutionEvidence": finding.get("evidence") or [],
+                    "recoveryCriteria": finding.get("recovery")
+                    or previous.get("recovery")
+                    or "",
+                    "recoveryTimestamp": now,
+                    "relatedOperatorAction": finding.get("operatorRecord")
+                    or previous.get("operatorRecord"),
                     "recoveringSince": None,
                 }
                 _store(conn, payload)

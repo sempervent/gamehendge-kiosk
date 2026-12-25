@@ -8,6 +8,9 @@ from ops_eval import (
     classify_sensor,
     counter_trend,
     evaluation,
+    fill_why,
+    recover_threshold,
+    share_name,
     valid_temperature,
 )
 
@@ -44,9 +47,7 @@ def _capacity_severity(percent, free, thresholds, policy):
 
 
 def _capacity_eval(rule, resource, name, host, kind, size, free, policy, extra=None, now=None, measured=None):
-    recover_below = max(
-        policy["capacity"][kind]["advisory"] - policy["capacity"]["recoverHysteresis"], 0
-    )
+    recover_below = recover_threshold("P4", policy, resource)
     if size is None or free is None or size <= 0 or free < 0 or free > size:
         return evaluation(
             ruleId=rule,
@@ -69,8 +70,13 @@ def _capacity_eval(rule, resource, name, host, kind, size, free, policy, extra=N
         )
     used = size - free
     percent = 100 * used / size
-    thresholds = policy["capacity"][kind]
+    thresholds = dict(policy["capacity"][kind])
+    override = ((policy.get("capacity") or {}).get("resources") or {}).get(resource) or {}
+    for key in ("advisory", "warning", "urgent", "critical"):
+        if override.get(key) is not None:
+            thresholds[key] = override[key]
     severity, queue = _capacity_severity(percent, free, thresholds, policy)
+    recover_below = recover_threshold(severity or "P4", policy, resource)
     evidence = [
         f"Used {percent:.1f}% of {size:.0f} bytes",
         f"Available {free:.0f} bytes",
@@ -138,26 +144,51 @@ def _capacity_eval(rule, resource, name, host, kind, size, free, policy, extra=N
     )
 
 
-def _hold_capacity(finding, held):
+def _hold_capacity(finding, held, policy=None):
+    policy = policy or {}
+    rank = {"P1": 0, "P2": 1, "P3": 2, "P4": 3, "Informational": 4}
+    if (
+        finding.get("outcome") == "Violating"
+        and held
+        and held.get("severity")
+        and finding.get("severity")
+        and rank.get(finding.get("severity"), 9) > rank.get(held.get("severity"), 9)
+    ):
+        finding = {
+            **finding,
+            "evidence": list(finding.get("evidence") or [])
+            + [
+                f"Severity de-escalated from {held.get('severity')} to {finding.get('severity')}."
+            ],
+            "deescalatedFrom": held.get("severity"),
+        }
     if (
         finding.get("outcome") == "Normal"
         and held
         and held.get("state") in ("Pending", "Active", "Recovering", "Unknown")
         and finding.get("percent") is not None
-        and finding["percent"] >= finding.get("recoverBelow", 0)
     ):
-        finding = {
-            **finding,
-            "state": "Recovering",
-            "outcome": "Normal",
-            "recoveryEligible": False,
-            "severity": held.get("severity") or "P3",
-            "title": finding.get("title", "capacity").replace(" normal", " recovering"),
-            "queue": held.get("queue") or "Investigate",
-        }
-        finding["evidence"] = list(finding.get("evidence") or []) + [
-            "Recovery hysteresis is still in effect."
-        ]
+        recover_below = recover_threshold(
+            held.get("severity") or "P4", policy, finding.get("resourceId")
+        )
+        finding["recoverBelow"] = recover_below
+        finding["recoveryEligible"] = finding["percent"] < recover_below
+        finding["recovery"] = (
+            f"Utilization falls below {recover_below:.0f}% with fresh measurements."
+        )
+        if finding["percent"] >= recover_below:
+            finding = {
+                **finding,
+                "state": "Recovering",
+                "outcome": "Normal",
+                "recoveryEligible": False,
+                "severity": held.get("severity") or "P3",
+                "title": finding.get("title", "capacity").replace(" normal", " recovering"),
+                "queue": held.get("queue") or "Investigate",
+            }
+            finding["evidence"] = list(finding.get("evidence") or []) + [
+                "Recovery hysteresis is still in effect."
+            ]
     return finding
 
 
@@ -188,11 +219,17 @@ def _host_sensors(snapshot, host):
 def _cpu_temperature(sensors):
     package = [row for row in sensors if row["class"] == "cpu-package"]
     cores = [row for row in sensors if row["class"] == "cpu-core"]
-    chosen = package or cores
+    coretemp = [
+        row
+        for row in package
+        if "coretemp" in str(row.get("chip") or "").lower()
+        or "k10temp" in str(row.get("chip") or "").lower()
+    ]
+    chosen = coretemp or package or cores
     if not chosen:
         return None, []
     peak = max(chosen, key=lambda row: row["value"])
-    return peak, chosen
+    return peak, package or cores
 
 
 def _near(a, b, rel=0.02):
@@ -728,6 +765,9 @@ def evaluate(snapshot, policy, forecasts=None, previous=None):
                     evidence.append(f"I/O wait {iowait:.1f}%")
                 if throttle is not None:
                     evidence.append(f"Thermal throttle increase 1h {throttle:.0f}")
+                    evidence.append(
+                        "Throttle increase uses the package counter, not duplicated per-core copies."
+                    )
                 if fan is not None:
                     evidence.append(f"Fan RPM {fan:.0f}")
                 else:
@@ -1096,9 +1136,10 @@ def evaluate(snapshot, policy, forecasts=None, previous=None):
                     affected=restore_uncovered,
                     actions=["Install or repair restore-verification evidence on each uncovered host."],
                     recovery="Valid restore verification timestamps become available.",
-                    runbook="RB.BACKUP.RESTORE",
+                    runbook="RB.BACKUP.RESTORE.MISSING",
                     queue="Improve monitoring",
                     persistRequired=False,
+                    why="Missing restore verification evidence means restore readiness cannot be confirmed.",
                 )
             )
         else:
@@ -1195,7 +1236,7 @@ def evaluate(snapshot, policy, forecasts=None, previous=None):
             )
             attach_forecast(finding, forecasts, f"volume:{host}:{name}")
             if enabled("GH.CAP.VOLUME"):
-                add(_hold_capacity(finding, prior("GH.CAP.VOLUME", f"volume:{host}:{name}")))
+                add(_hold_capacity(finding, prior("GH.CAP.VOLUME", f"volume:{host}:{name}"), policy))
             state = str(fields.get("state") or "").upper()
             if enabled("GH.QNAP.STATE"):
                 if state in ("WARNING", "WARN"):
@@ -1211,9 +1252,12 @@ def evaluate(snapshot, policy, forecasts=None, previous=None):
                             evidence=[
                                 f"Vendor volume state {fields.get('state')}",
                                 "This is an appliance-reported volume state, not RAID health.",
+                                "Capacity pressure is related evidence. The vendor WARNING cause is not independently confirmed.",
                             ],
                             probableCauses=["Capacity threshold on the appliance"],
                             alternatives=["Vendor health condition not exposed by current tables"],
+                            related=[f"GH.CAP.VOLUME:volume:{host}:{name}"],
+                            why="A vendor WARNING can hide an independent appliance condition and must be inspected with current evidence.",
                             actions=["Inspect the appliance volume state and capacity evidence."],
                             runbook="RB.STORAGE.CAPACITY",
                             recovery="Appliance reports a non-warning volume state.",
@@ -1258,7 +1302,7 @@ def evaluate(snapshot, policy, forecasts=None, previous=None):
             )
             attach_forecast(finding, forecasts, f"pool:{host}:{name}")
             if enabled("GH.CAP.POOL"):
-                add(_hold_capacity(finding, prior("GH.CAP.POOL", f"pool:{host}:{name}")))
+                add(_hold_capacity(finding, prior("GH.CAP.POOL", f"pool:{host}:{name}"), policy))
             state = str(fields.get("state") or "").upper()
             if enabled("GH.ZFS.POOL"):
                 if not state:
@@ -1822,6 +1866,12 @@ def evaluate(snapshot, policy, forecasts=None, previous=None):
                 )
                 continue
             extra = [f"Filesystem class {klass}", f"Type {row.get('extra') or 'unknown'}"]
+            extra_text_share = str(row.get("extra") or "")
+            share_source = extra_text_share.split(" · ", 1)[-1] if " · " in extra_text_share else extra_text_share
+            share = share_name(row.get("device") or share_source)
+            if share:
+                extra.append(f"Remote share name {share}")
+            extra.append(f"Measurement provenance {klass} on {host}")
             possible = []
             for other_host, other_size, other_free, label in pool_caps:
                 if other_host != host and (
@@ -1854,12 +1904,91 @@ def evaluate(snapshot, policy, forecasts=None, previous=None):
                     "A network mount measurement does not establish remote RAID health."
                 )
             attach_forecast(finding, forecasts, f"filesystem:{host}:{name}")
-            add(_hold_capacity(finding, prior("GH.CAP.FS", resource)))
+            add(_hold_capacity(finding, prior("GH.CAP.FS", resource), policy))
             seen_fs.append((host, name, size, free))
 
     nas = roles.get("nas")
     nas_target = targets.get((nas, "qnap"))
-    if enabled("GH.QNAP.COVERAGE") and nas_target and nas_target.get("state") == "up":
+    if enabled("GH.QNAP.COVERAGE") and nas and (not nas_target or nas_target.get("state") != "up"):
+        add(
+            evaluation(
+                ruleId="GH.QNAP.COVERAGE",
+                resourceId=f"appliance:{nas}",
+                title=f"{nas} RAID and disk telemetry unknown",
+                category="coverage",
+                severity="P4",
+                outcome="Stale",
+                host=nas,
+                evidence=[
+                    "QNAP monitoring path is not up.",
+                    "Missing RAID telemetry is not healthy RAID.",
+                    "Last-known vendor tables are not treated as current coverage.",
+                ],
+                actions=["Restore the QNAP monitoring path before judging RAID coverage."],
+                runbook="RB.QNAP.COVERAGE",
+                recovery="Pool, RAID and disk tables return measurements.",
+                queue="Improve monitoring",
+                persistRequired=False,
+                freshness="stale",
+                why="Missing RAID and disk tables leave appliance health unknown.",
+            )
+        )
+        volume_ids = []
+        for row in stores:
+            if row.get("host") == nas and row.get("kind") == "Volume":
+                volume_ids.append(row.get("name"))
+        for ident, row in previous.items():
+            resource = row.get("resourceId") or ""
+            if resource.startswith(f"volume:{nas}:"):
+                volume_ids.append(resource.split(":")[-1])
+        for name in sorted({item for item in volume_ids if item}):
+            if enabled("GH.CAP.VOLUME"):
+                add(
+                    evaluation(
+                        ruleId="GH.CAP.VOLUME",
+                        resourceId=f"volume:{nas}:{name}",
+                        title=f"{name} capacity unknown",
+                        category="capacity",
+                        severity="P2",
+                        outcome="Stale",
+                        host=nas,
+                        evidence=[
+                            "QNAP monitoring path is not up.",
+                            "Last-known volume values are not treated as current capacity.",
+                        ],
+                        actions=["Restore the QNAP monitoring path or use a confirmed related mount measurement."],
+                        runbook="RB.STORAGE.CAPACITY",
+                        recovery="Fresh size and free measurements return.",
+                        queue="Investigate",
+                        persistRequired=False,
+                        freshness="stale",
+                        why="Capacity pressure can stop writes even when the device still reports online.",
+                    )
+                )
+            if enabled("GH.QNAP.STATE"):
+                add(
+                    evaluation(
+                        ruleId="GH.QNAP.STATE",
+                        resourceId=f"volume:{nas}:{name}",
+                        title=f"{name} vendor state unknown",
+                        category="reliability",
+                        severity="P2",
+                        outcome="Stale",
+                        host=nas,
+                        evidence=[
+                            "QNAP monitoring path is not up.",
+                            "Last-known vendor WARNING is not treated as a current appliance state.",
+                        ],
+                        actions=["Restore the QNAP monitoring path before judging vendor volume state."],
+                        runbook="RB.STORAGE.CAPACITY",
+                        recovery="Appliance reports a current volume state.",
+                        queue="Investigate",
+                        persistRequired=False,
+                        freshness="stale",
+                        why="A vendor WARNING can hide an independent appliance condition and must be inspected with current evidence.",
+                    )
+                )
+    elif enabled("GH.QNAP.COVERAGE") and nas_target and nas_target.get("state") == "up":
         missing = [name for name, present in qnap_health.items() if not present]
         if missing:
             add(
@@ -2143,22 +2272,158 @@ def evaluate(snapshot, policy, forecasts=None, previous=None):
 
     ai = roles.get("ai")
     if enabled("GH.AI.COVERAGE") and ai:
-        add(
-            evaluation(
-                ruleId="GH.AI.COVERAGE",
-                resourceId=f"service:{ai}:inference",
-                title=f"{ai} inference telemetry unavailable",
-                category="coverage",
-                severity="P4",
-                outcome="Violating",
-                host=ai,
-                evidence=["Only host metrics are collected for the AI role."],
-                actions=["Add inference service metrics if that coverage is required."],
-                runbook="RB.MONITOR.COVERAGE",
-                recovery="Inference service metrics are collected.",
-                queue="Improve monitoring",
-                persistRequired=False,
+        inference_up = _num((stats.get(ai) or {}).get("inferenceUp"))
+        inference_at = _num((stats.get(ai) or {}).get("inferenceAt"))
+        if inference_up == 1 and inference_at and now - inference_at <= freshness:
+            add(
+                evaluation(
+                    ruleId="GH.AI.COVERAGE",
+                    resourceId=f"service:{ai}:inference",
+                    title=f"{ai} inference telemetry present",
+                    outcome="Normal",
+                    severity="Informational",
+                    host=ai,
+                    evidence=[
+                        "Inference collector reports the service reachable.",
+                        "This is coverage evidence, not a synthetic inference benchmark.",
+                    ],
+                    immediateRecovery=True,
+                    persistRequired=False,
+                )
             )
-        )
+        else:
+            add(
+                evaluation(
+                    ruleId="GH.AI.COVERAGE",
+                    resourceId=f"service:{ai}:inference",
+                    title=f"{ai} inference telemetry unavailable",
+                    category="coverage",
+                    severity="P4",
+                    outcome="Violating",
+                    host=ai,
+                    evidence=[
+                        "Only host metrics are collected for the AI role."
+                        if inference_up is None
+                        else "Inference collector is missing, stale or reports the service unreachable.",
+                        "Missing inference telemetry is not a confirmed service outage.",
+                    ],
+                    actions=["Add inference service metrics if that coverage is required."],
+                    runbook="RB.MONITOR.COVERAGE",
+                    recovery="Inference service metrics are collected.",
+                    queue="Improve monitoring",
+                    persistRequired=False,
+                    why="Without inference telemetry, service health and model availability stay unknown.",
+                )
+            )
 
-    return [row for row in findings if row.get("ruleId") not in disabled]
+    findings = _apply_relationships(findings, policy)
+    findings = _apply_completions(findings, policy, now)
+    return [fill_why(row) for row in findings if row.get("ruleId") not in disabled]
+
+
+def _apply_relationships(findings, policy):
+    confirmed = [row for row in (policy.get("relationships") or []) if row.get("confirmed")]
+    index = {(row.get("ruleId"), row.get("resourceId")): row for row in findings}
+    for rel in confirmed:
+        kind = rel.get("kind")
+        if kind == "mount-represents-volume":
+            mount = index.get(("GH.CAP.FS", rel.get("mount")))
+            volume = index.get(("GH.CAP.VOLUME", rel.get("volume")))
+            if not mount:
+                continue
+            volume_fresh = (
+                volume
+                and volume.get("outcome") in ("Violating", "Normal")
+                and volume.get("freshness") == "fresh"
+            )
+            if volume_fresh and mount.get("outcome") == "Violating":
+                percent = mount.get("percent")
+                support = (
+                    f"Supporting CIFS observation {rel.get('mount')}"
+                    + (f" used {percent:.1f}%" if percent is not None else "")
+                )
+                volume.setdefault("evidence", []).append(support)
+                volume.setdefault("evidence", []).append(
+                    "Confirmed relationship: the remote mount represents this logical volume. Measurements are not summed."
+                )
+                volume.setdefault("related", []).append(rel.get("mount"))
+                volume.setdefault("supporting", []).append(
+                    {
+                        "resourceId": rel.get("mount"),
+                        "provenance": mount.get("provenance") or "cifs",
+                        "percent": percent,
+                        "free": mount.get("free"),
+                    }
+                )
+                mount["outcome"] = "Not applicable"
+                mount["state"] = "Not applicable"
+                mount["severity"] = "Informational"
+                mount["actionable"] = False
+                mount["queue"] = "Informational"
+                mount["title"] = f"{mount.get('host')} mount supports {rel.get('volume')}"
+                mount["evidence"] = list(mount.get("evidence") or []) + [
+                    "Confirmed relationship: this mount represents the logical volume.",
+                    "One primary capacity action is kept on the volume finding.",
+                ]
+            elif mount.get("outcome") == "Violating":
+                mount.setdefault("related", []).append(rel.get("volume"))
+                mount.setdefault("evidence", []).append(
+                    "Confirmed related volume is not a fresh primary observation; this mount remains the capacity action."
+                )
+        elif kind == "mount-related-pool":
+            mount = index.get(("GH.CAP.FS", rel.get("mount")))
+            pool = index.get(("GH.CAP.POOL", rel.get("pool")))
+            note_mount = (
+                "Related pool uses raw allocation; this mount uses usable filesystem capacity. Values are not summed."
+            )
+            note_pool = (
+                "Related remote mount uses usable filesystem capacity; raw pool allocation is evaluated separately."
+            )
+            if mount:
+                mount.setdefault("related", []).append(rel.get("pool"))
+                mount.setdefault("evidence", []).append(note_mount)
+            if pool:
+                pool.setdefault("related", []).append(rel.get("mount"))
+                pool.setdefault("evidence", []).append(note_pool)
+        elif kind == "vendor-status-corroborates-capacity" and rel.get("causeConfirmed"):
+            state = index.get(("GH.QNAP.STATE", rel.get("volume")))
+            volume = index.get(("GH.CAP.VOLUME", rel.get("volume")))
+            if state and volume and state.get("outcome") == "Violating":
+                state.setdefault("related", []).append(volume.get("id") or rel.get("volume"))
+                state.setdefault("evidence", []).append(
+                    "Operator-confirmed: vendor WARNING corroborates the capacity finding."
+                )
+    return findings
+
+
+def _apply_completions(findings, policy, now):
+    completions = dict(policy.get("completions") or {})
+    for finding in findings:
+        ident = f"{finding.get('ruleId')}:{finding.get('resourceId')}"
+        record = completions.get(ident)
+        if not isinstance(record, dict):
+            continue
+        finding["operatorRecord"] = record
+        finding.setdefault("evidence", []).append(
+            f"Operator record {record.get('status') or 'unspecified'}"
+        )
+        if finding.get("ruleId") == "GH.HOST.TEMP.HIST":
+            finding.setdefault("evidence", []).append(
+                "Operator review is recorded. Recurring excursions remain evaluated from telemetry."
+            )
+            continue
+        if (
+            finding.get("recoveryMode") == "manual"
+            and record.get("status") in ("investigation-completed", "maintenance-completed")
+            and finding.get("outcome") == "Violating"
+            and finding.get("ruleId") in ("GH.DISK.MAINT", "GH.ZFS.ERROR.HIST", "GH.SMART.CRC", "GH.SMART.AGE")
+        ):
+            finding["outcome"] = "Normal"
+            finding["state"] = "Normal"
+            finding["severity"] = "Informational"
+            finding["recoveryEligible"] = True
+            finding["immediateRecovery"] = True
+            finding["evidence"].append(
+                "Manual completion recorded. Increasing counters or failed health remain independently evaluated."
+            )
+    return findings
