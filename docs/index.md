@@ -56,7 +56,7 @@ Storage freshness follows the producer of each record. Pool, dataset and member 
 
 For backend tests:
 
-    uv run --with-requirements requirements.txt --with pytest --with httpx python -m pytest test_console.py
+    uv run --with-requirements requirements.txt --with pytest --with httpx python -m pytest test_console.py test_ops.py test_stores.py test_preflight.py
 
 With the service running on loopback, install Playwright Chromium and run:
 
@@ -107,3 +107,7 @@ QNAP storage inventory now separates HOST-RESOURCES system filesystems from user
 ## Release 0.5.4
 
 QNAP vendor volume capacity is converted to bytes when the appliance reports 1024-byte units that match HOST-RESOURCES user-volume measurements. Truncated volume status such as Warning is shown as WARNING. Capacity pressure, operational health and telemetry freshness remain independent, and a volume above 90% used still reports Low space.
+
+## Release 0.6.0
+
+The console opens on Operations. Deterministic rules evaluate the existing snapshot, persist incidents locally and present evidence, recommended actions and recovery criteria. Missing telemetry stays unknown. Forecasts are withheld when history is insufficient. The kiosk does not execute remediation. See [operational intelligence](intelligence.md).

@@ -29,7 +29,8 @@ def test_failure():
     )
 
 
-def test_api(monkeypatch):
+def test_api(monkeypatch, tmp_path):
+    monkeypatch.setenv("INCIDENT_DB", str(tmp_path / "incidents.sqlite"))
     def mock(req, timeout):
         assert b"query=" in req.data
         return io.BytesIO(
@@ -40,6 +41,8 @@ def test_api(monkeypatch):
     t.cache.clear()
     with TestClient(app) as c:
         assert c.get("/api/status").json()["errors"] == []
+        assert c.get("/api/operations").json()["schema"] == "gamehendge.operations.v1"
+        assert c.get("/api/runbooks").json()["items"]
         assert c.get("/").status_code == 200
         assert c.get("/api/query").status_code == 404
         assert c.get("/healthz").json()["console"] == "0.1.0"

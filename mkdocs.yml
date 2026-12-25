@@ -2,3 +2,5 @@ site_name: Gamehendge Console
 nav:
   - Console: index.md
   - Operations: operations.md
+  - Intelligence: intelligence.md
+  - Reconnaissance: reconnaissance.md
