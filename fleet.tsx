@@ -29,6 +29,7 @@ export function Signal({name,current,history,large=false}:{name:Key,current:numb
  return <div className={'signal '+name}>
   <small>{titles[name]}</small>
   <strong>{format(current)}<small>{percent?'%':'Mb/s'}</small></strong>
+  {!large&&percent&&<span className={'signal-gauge'+(Number.isFinite(current)?'':' missing')} aria-hidden="true"><u style={{width:(Number.isFinite(current)?Math.max(0,Math.min(100,current)):0)+'%'}}/></span>}
   {large&&<><svg viewBox="0 0 302 56" preserveAspectRatio="none" aria-hidden="true">
    <path d="M0 4H302 M0 28H302 M0 53H302" stroke="currentColor" opacity=".16"/>
    <path d={path} fill="none" stroke="currentColor" strokeWidth="2.5" vectorEffect="non-scaling-stroke"/>

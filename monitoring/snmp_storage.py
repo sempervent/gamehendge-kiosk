@@ -73,6 +73,71 @@ def read_table(text):
     ]
 
 
+def free_port():
+    """Request an unoccupied loopback port from the kernel."""
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        return probe.getsockname()[1]
+
+
+def test_exporter(image, test, path, query):
+    """Use a fresh port on each attempt; remove only the test container."""
+    for attempt in range(3):
+        port = free_port()
+        address = f"127.0.0.1:{port}"
+        print("Temporary exporter:", address, flush=True)
+        cid = docker(
+            "run",
+            "-d",
+            "--network",
+            "host",
+            "--user",
+            f"{os.getuid()}:{os.getgid()}",
+            "-v",
+            str(test) + ":" + path + ":ro",
+            image,
+            "--config.file=" + path,
+            "--web.listen-address=" + address,
+        )
+        try:
+            deadline = time.monotonic() + 12
+            while time.monotonic() < deadline:
+                # A running container alone is insufficient. Confirm its own listener.
+                log = subprocess.run(
+                    ["docker", "logs", cid], capture_output=True, text=True, check=False
+                )
+                output = log.stdout + log.stderr
+                if "address already in use" in output.lower():
+                    print("Port became occupied during startup. Retrying.")
+                    break
+                if any(
+                    "Listening on" in line and address in line
+                    for line in output.splitlines()
+                ):
+                    with urlopen(
+                        "http://" + address + "/snmp?" + query, timeout=25
+                    ) as resp:
+                        return resp.read().decode()
+                if docker("inspect", "-f", "{{.State.Running}}", cid) != "true":
+                    raise SystemExit(
+                        "Test exporter exited before listening. Live module unchanged."
+                    )
+                time.sleep(0.25)
+            else:
+                raise SystemExit(
+                    "Test exporter did not become ready. Live module unchanged."
+                )
+        finally:
+            subprocess.run(
+                ["docker", "rm", "-f", cid],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+    raise SystemExit(
+        "Could not obtain a test listener after three attempts. Live module unchanged."
+    )
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for key in ("container", "module", "auth", "target"):
@@ -106,51 +171,24 @@ def main():
     if yaml.safe_load(original) == yaml.safe_load(candidate):
         print("Storage definitions already present. No changes.")
         return
-    with socket.socket() as probe:
-        probe.bind(("127.0.0.1", 19117))
     query = urlencode(dict(auth=args.auth, module=args.module, target=args.target))
     with tempfile.TemporaryDirectory() as tmp:
         test = Path(tmp) / "snmp.yml"
         test.write_bytes(candidate)
         test.chmod(0o600)
-        cid = docker(
-            "run",
-            "--rm",
-            "-d",
-            "--network",
-            "host",
-            "--user",
-            f"{os.getuid()}:{os.getgid()}",
-            "-v",
-            str(test) + ":" + path + ":ro",
-            info["Image"],
-            "--config.file=" + path,
-            "--web.listen-address=127.0.0.1:19117",
+        text = test_exporter(info["Image"], test, path, query)
+        indexes = read_table(text)
+        if not indexes or not re.search(r"^sysUpTime(?:\{| )", text, re.M):
+            raise SystemExit(
+                "No complete storage rows or uptime. Live module unchanged."
+            )
+        print(
+            len(indexes),
+            "complete storage rows. Verify descriptions include your volumes:",
         )
-        try:
-            time.sleep(2)
-            if docker("inspect", "-f", "{{.State.Running}}", cid) != "true":
-                raise SystemExit("Test exporter failed. No changes.")
-            with urlopen("http://127.0.0.1:19117/snmp?" + query, timeout=25) as resp:
-                text = resp.read().decode()
-            indexes = read_table(text)
-            if not indexes or not re.search(r"^sysUpTime(?:\{| )", text, re.M):
-                raise SystemExit(
-                    "No complete storage rows or uptime. Live module unchanged."
-                )
-            print(
-                len(indexes),
-                "complete storage rows. Verify descriptions include your volumes:",
-            )
-            for line in text.splitlines():
-                if line.startswith("hrStorageSize{"):
-                    print(line)
-        finally:
-            subprocess.run(
-                ["docker", "rm", "-f", cid],
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-            )
+        for line in text.splitlines():
+            if line.startswith("hrStorageSize{"):
+                print(line)
     if not args.apply:
         print("Test only. Add --apply after confirming the expected volumes.")
         return

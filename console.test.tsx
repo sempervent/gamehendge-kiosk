@@ -89,6 +89,8 @@ it('opens all views and keeps host readings separate',async()=>{
  await act(async()=>root.render(<Console/>))
  const click=async(selector:string)=>act(async()=>div.querySelector<HTMLButtonElement>(selector)!.click())
  expect(div.querySelector('.cpu')?.textContent).toContain('45%')
+ expect(div.querySelector<HTMLElement>('.cpu .signal-gauge u')?.style.width).toBe('45%')
+ expect(div.querySelector('.ram .signal-gauge')?.classList.contains('missing')).toBe(true)
  await click('.menu')
  expect(div.querySelectorAll('.views button')).toHaveLength(pages.length)
  await click('.views button:nth-child(15)')

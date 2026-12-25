@@ -85,3 +85,9 @@ The dashboard reuses existing status snapshots. No new collectors or configurati
 ## Release 0.4.0
 
 Storage now includes per-host filtering, object-level health, capacity and source age. Tap a pool, dataset, disk, mount or SNMP volume to inspect it. See the storage inventory section of the operations guide for the optional ZFS and SNMP collection tools. The kiosk upgrade does not install them on other hosts.
+
+## Release 0.5.0
+
+The rack console has an industrial spacecraft-inspired dark instrument theme. Phosphor and cyan readouts, segmented utilization gauges, chart grids, and compact rectangular controls preserve the existing 16 views and storage drill-down. The UI uses local fonts and CSS, with no added network dependencies. CPU and memory meters use amber at 75% and red at 90% as visual utilization cues; alert rules are unchanged.
+
+The SNMP storage helper now requests an unused local port for each test exporter and retries up to three times if a bind collision occurs during startup. Copy the updated helper to the Docker host before rerunning it. Existing monitor service ports and credentials remain unchanged by the test.

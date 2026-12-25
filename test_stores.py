@@ -92,3 +92,63 @@ def test_independent_writer(monkeypatch):
     items, _ = inventory_rows(rows, [t], "auto", 2001)
     assert len(items) == 2 and items[0]["fields"] == {"state": "DEGRADED"}
     assert items[1]["at"] is None
+
+
+def test_snmp_free_port_avoids_occupied_listener():
+    import socket
+    import pytest
+
+    pytest.importorskip("yaml")
+    from monitoring.snmp_storage import free_port
+
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        listener.listen()
+        port = listener.getsockname()[1]
+        assert all(free_port() != port for _ in range(3))
+
+
+def test_snmp_retries_collision_and_cleans_only_test_containers(monkeypatch, tmp_path):
+    import io
+    from types import SimpleNamespace
+    import pytest
+
+    pytest.importorskip("yaml")
+    from monitoring import snmp_storage as snmp
+
+    ports = iter([20001, 20002])
+    monkeypatch.setattr(snmp, "free_port", lambda: next(ports))
+    started, cleaned, requested = [], [], []
+
+    def docker(*args):
+        assert args[0] == "run"
+        started.append(args[-1])
+        return "test-" + str(len(started))
+
+    def subprocess_run(args, **kwargs):
+        if args[1] == "logs":
+            if args[-1] == "test-1":
+                return SimpleNamespace(stdout="", stderr="bind: address already in use")
+            return SimpleNamespace(
+                stdout="msg=Listening on address=127.0.0.1:20002".replace(
+                    "msg=Listening on", 'msg="Listening on"'
+                ),
+                stderr="",
+            )
+        assert args[1:3] == ["rm", "-f"]
+        cleaned.append(args[-1])
+
+    def urlopen(url, timeout):
+        requested.append(url)
+        return io.BytesIO(b"sysUpTime 123")
+
+    monkeypatch.setattr(snmp, "docker", docker)
+    monkeypatch.setattr(snmp.subprocess, "run", subprocess_run)
+    monkeypatch.setattr(snmp, "urlopen", urlopen)
+    assert (
+        snmp.test_exporter("image", tmp_path / "snmp.yml", "/config.yml", "auth=test")
+        == "sysUpTime 123"
+    )
+    assert len(started) == 2
+    assert cleaned == ["test-1", "test-2"]
+    assert requested == ["http://127.0.0.1:20002/snmp?auth=test"]

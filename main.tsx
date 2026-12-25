@@ -13,7 +13,7 @@ const tone=(s:string)=>s==='up'?'good':['down','firing','failed','read only','no
 const mark=(x:number,problem:number,normal:string,bad:string)=>x===problem?<b className="bad">{bad}</b>:x===1-problem?normal:'—'
 const metric=(x:number,limit:number,unit='')=><span className={x>=limit?'warn':''}>{num(x,unit)}</span>
 function Tag({s}:{s:string}){return <b className={tone(s)}>{s}</b>}
-function Meter({v}:{v:number}){return <span className="meter">{num(v,'%')}<i><u style={{width:Math.min(100,Math.max(0,v||0))+'%'}}/></i></span>}
+function Meter({v}:{v:number}){return <span className={'meter'+(v>=90?' bad':v>=75?' warn':'')}>{num(v,'%')}<i className={Number.isFinite(v)?'':'missing'}><u style={{width:Math.min(100,Math.max(0,v||0))+'%'}}/></i></span>}
 function Tile({name,value,hint,click,kind=''}:{name:string;value:string;hint:string;click?:()=>void;kind?:string}){
  return <button className="tile" disabled={!click} onClick={click}><small>{name}{click?' ↗':''}</small><strong className={kind}>{value}</strong><small>{hint}</small></button>
 }
