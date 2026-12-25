@@ -91,3 +91,7 @@ Storage now includes per-host filtering, object-level health, capacity and sourc
 The rack console has an industrial spacecraft-inspired dark instrument theme. Phosphor and cyan readouts, segmented utilization gauges, chart grids, and compact rectangular controls preserve the existing 16 views and storage drill-down. The UI uses local fonts and CSS, with no added network dependencies. CPU and memory meters use amber at 75% and red at 90% as visual utilization cues; alert rules are unchanged.
 
 The SNMP storage helper now requests an unused local port for each test exporter and retries up to three times if a bind collision occurs during startup. Copy the updated helper to the Docker host before rerunning it. Existing monitor service ports and credentials remain unchanged by the test.
+
+## Release 0.5.1
+
+The SNMP storage helper automatically probes QNAP Storage Manager, extended and legacy volume tables before falling back to HOST-RESOURCES-MIB. The console handles individual vendor volume names, sizes, free space and reported status. Older appliances may report formatted capacity strings; these are shown verbatim. The helper tests even an unchanged candidate, and never applies a configuration without complete volume data and uptime.

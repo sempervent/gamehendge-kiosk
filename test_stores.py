@@ -152,3 +152,139 @@ def test_snmp_retries_collision_and_cleans_only_test_containers(monkeypatch, tmp
     assert len(started) == 2
     assert cleaned == ["test-1", "test-2"]
     assert requested == ["http://127.0.0.1:20002/snmp?auth=test"]
+
+
+def test_qnap_vendor_rows_and_layouts():
+    import pytest
+
+    pytest.importorskip("yaml")
+    from monitoring.snmp_storage import extend_qnap, qnap_rows, PREFIX, read_table
+
+    defs = {"modules": {"test": {"metrics": [{"name": "sysUpTime"}]}}}
+    extend_qnap(extend_qnap(defs, "test", "extended"), "test", "extended")
+    entry = defs["modules"]["test"]
+    assert len(entry["metrics"]) == 4 and len(entry["walk"]) == 4
+    assert entry["metrics"][1]["oid"] == "1.3.6.1.4.1.24681.1.3.17.1.4"
+    assert entry["metrics"][1]["type"] == "gauge"
+    lines = [
+        PREFIX + 'size_bytes{qnapVolumeIndex="2",qnapVolumeName="Data"} 4096',
+        PREFIX + 'free_bytes{qnapVolumeIndex="2",qnapVolumeName="Data"} 0',
+        PREFIX
+        + 'state{gamehendge_qnap_volume_state="Ready",qnapVolumeIndex="2",qnapVolumeName="Data"} 1',
+    ]
+    rows = qnap_rows("\n".join(lines))
+    assert rows == {
+        "2": {"name": "Data", "size_bytes": 4096.0, "free_bytes": 0.0, "state": "Ready"}
+    }
+    assert not qnap_rows(lines[0])
+    assert not read_table(
+        "\n".join(
+            "hrStorage"
+            + k
+            + '{hrStorageDescr="Physical memory",hrStorageIndex="1"} '
+            + str(v)
+            for k, v in (("Size", 10), ("Used", 1), ("AllocationUnits", 512))
+        )
+    )
+    extend_qnap(defs, "test", "legacy")
+    assert entry["metrics"][1]["type"] == "DisplayString"
+    rows = qnap_rows(
+        "\n".join(
+            [
+                PREFIX
+                + 'size_text{qnapVolumeIndex="4",gamehendge_qnap_volume_size_text="7.20 TB"} 1',
+                PREFIX
+                + 'free_text{qnapVolumeIndex="4",gamehendge_qnap_volume_free_text="2.8 TB"} 1',
+            ]
+        )
+    )
+    assert rows["4"]["size_text"] == "7.20 TB"
+
+
+def test_qnap_vendor_inventory_preferred():
+    from stores import QNAP_PREFIX, queries
+
+    t = dict(host="archive", job="qnap")
+    ident = dict(t, qnapVolumeIndex="2", qnapVolumeName="Data")
+    rows = [
+        ("qnap_size", ident, 4096),
+        ("qnap_free", ident, 1024),
+        ("qnap_state", dict(ident, **{QNAP_PREFIX + "state": "Ready"}), 1),
+        ("hr_blocks", dict(t, hrStorageIndex="3", hrStorageDescr="/share/Data"), 8),
+        ("qnap_size", dict(ident, host="unconfigured"), 2000),
+    ]
+    items, _ = inventory_rows(rows, [t], "auto", 1000)
+    assert len(items) == 1
+    assert items[0]["name"] == "Data" and items[0]["fields"] == {
+        "size": 4096,
+        "free": 1024,
+        "state": "Ready",
+    }
+    assert (
+        queries('{job="node-exporter"}')["qnap_size"]
+        == QNAP_PREFIX + 'size_bytes{job="qnap"}'
+    )
+
+
+def test_probe_fallback_preserves_original(tmp_path, monkeypatch, capsys):
+    import json
+    import sys
+    import pytest
+
+    yaml = pytest.importorskip("yaml")
+    from monitoring import snmp_storage as snmp
+
+    config = tmp_path / "snmp.yml"
+    raw = yaml.safe_dump(
+        {
+            "modules": {
+                "base": {
+                    "get": ["1.3.6.1.2.1.1.3.0"],
+                    "metrics": [{"name": "sysUpTime"}],
+                }
+            },
+            "auths": {"auth": {"version": 3}},
+        }
+    )
+    config.write_text(raw)
+    inspect = [
+        {
+            "Mounts": [
+                {
+                    "Type": "bind",
+                    "Destination": "/etc/snmp_exporter/snmp.yml",
+                    "Source": str(config),
+                }
+            ],
+            "Image": "test",
+            "Args": [],
+        }
+    ]
+    monkeypatch.setattr(snmp, "docker", lambda *args: json.dumps(inspect))
+    results = iter(
+        [
+            "sysUpTime 7\n",
+            "sysUpTime 7\n"
+            'gamehendge_qnap_volume_size_bytes{qnapVolumeIndex="1"} 2e9\n'
+            'gamehendge_qnap_volume_free_bytes{qnapVolumeIndex="1"} 1e9\n',
+        ]
+    )
+    monkeypatch.setattr(snmp, "test_exporter", lambda *args: next(results))
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "snmp_storage.py",
+            "--module",
+            "base",
+            "--auth",
+            "auth",
+            "--container",
+            "snmp",
+            "--target",
+            "example.invalid",
+        ],
+    )
+    snmp.main()
+    assert "Selected layout: extended" in capsys.readouterr().out
+    assert config.read_text() == raw

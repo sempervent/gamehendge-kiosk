@@ -1,4 +1,4 @@
-"""Test an existing SNMP module with HOST-RESOURCES storage metrics before applying."""
+"""Discover supported QNAP volume tables and validate before applying."""
 
 import argparse
 import json
@@ -12,6 +12,7 @@ import tempfile
 import time
 from urllib.parse import urlencode
 from urllib.request import urlopen
+from urllib.error import HTTPError, URLError
 
 import yaml
 
@@ -50,6 +51,103 @@ def extend(config, module):
     return config
 
 
+# QNAP NAS-MIB: Storage Manager, extended system volume table, legacy system table.
+LAYOUTS = {
+    "manager": ("1.3.6.1.4.1.24681.1.4.1.1.1.2.3.2.1.", 8, 3, 4, 5, False),
+    "extended": ("1.3.6.1.4.1.24681.1.3.17.1.", 2, 4, 5, 6, False),
+    "legacy": ("1.3.6.1.4.1.24681.1.2.17.1.", 2, 4, 5, 6, True),
+}
+PREFIX = "gamehendge_qnap_volume_"
+
+
+def extend_qnap(config, module, layout):
+    base, descr, total, free, status, legacy = LAYOUTS[layout]
+    entry = config["modules"][module]
+    walk = entry.setdefault("walk", [])
+    metrics = entry.setdefault("metrics", [])
+    metrics[:] = [m for m in metrics if not m["name"].startswith(PREFIX)]
+    for column in (descr, total, free, status):
+        oid = base + str(column)
+        if not any((oid + ".").startswith(str(w).strip(".") + ".") for w in walk):
+            walk.append(oid)
+    for field, column, kind in (
+        (
+            "size_text" if legacy else "size_bytes",
+            total,
+            "DisplayString" if legacy else "gauge",
+        ),
+        (
+            "free_text" if legacy else "free_bytes",
+            free,
+            "DisplayString" if legacy else "gauge",
+        ),
+        ("state", status, "DisplayString"),
+    ):
+        metrics.append(
+            {
+                "name": PREFIX + field,
+                "oid": base + str(column),
+                "type": kind,
+                "help": "QNAP reported volume " + field,
+                "indexes": [{"labelname": "qnapVolumeIndex", "type": "gauge"}],
+                "lookups": [
+                    {
+                        "labels": ["qnapVolumeIndex"],
+                        "labelname": "qnapVolumeName",
+                        "oid": base + str(descr),
+                        "type": "DisplayString",
+                    }
+                ],
+            }
+        )
+    return config
+
+
+def label_value(labels, name):
+    match = re.search(r"(?:^|,)" + re.escape(name) + r'=("(?:[^"\\]|\\.)*")', labels)
+    if match:
+        return json.loads(match.group(1))
+    return ""
+
+
+def qnap_rows(text):
+    rows = {}
+    for line in text.splitlines():
+        match = re.match(r"^(" + PREFIX + r"\w+)\{(.*)\} (\S+)", line)
+        if not match:
+            continue
+        metric, labels, value = match.groups()
+        idx = label_value(labels, "qnapVolumeIndex")
+        if not idx:
+            continue
+        field = metric[len(PREFIX) :]
+        row = rows.setdefault(
+            idx, {"name": label_value(labels, "qnapVolumeName") or "Volume " + idx}
+        )
+        if field.endswith("_text") or field == "state":
+            row[field] = label_value(labels, metric)
+        else:
+            row[field] = float(value)
+
+    # String sizes remain strings and are shown exactly as the appliance reports them.
+    def complete(row):
+        if (
+            row.get("size_bytes", 0) > 0
+            and 0 <= row.get("free_bytes", -1) <= row["size_bytes"]
+        ):
+            return True
+        return bool(
+            re.fullmatch(
+                r"\d+(?:[.,]\d+)?\s*(?:[KMGTPE]i?B|B)", row.get("size_text", ""), re.I
+            )
+            and re.fullmatch(
+                r"\d+(?:[.,]\d+)?\s*(?:[KMGTPE]i?B|B)", row.get("free_text", ""), re.I
+            )
+        )
+
+    return {idx: row for idx, row in rows.items() if complete(row)}
+
+
 def docker(*args):
     return subprocess.check_output(["docker", *args], text=True).strip()
 
@@ -62,7 +160,24 @@ def read_table(text):
             continue
         key, labels, value = match.groups()
         idx = re.search(r'hrStorageIndex="(\d+)"', labels)
-        if idx and 'hrStorageDescr="' in labels:
+        descr = label_value(labels, "hrStorageDescr")
+        if (
+            idx
+            and descr
+            and not any(
+                word in descr.lower()
+                for word in (
+                    "physical memory",
+                    "virtual memory",
+                    "swap space",
+                    "memory buffers",
+                    "cached memory",
+                    "shared memory",
+                    "ram",
+                    "swap",
+                )
+            )
+        ):
             values.setdefault(idx[1], {})[key] = float(value)
     return [
         i
@@ -165,30 +280,57 @@ def main():
         cfg = yaml.safe_load(original)
         if args.auth not in cfg["auths"] or args.module not in cfg["modules"]:
             raise KeyError()
-        candidate = yaml.safe_dump(extend(cfg, args.module), sort_keys=False).encode()
     except (yaml.YAMLError, TypeError, KeyError, AttributeError):
         raise SystemExit("Check YAML, module and auth names. No changes.") from None
-    if yaml.safe_load(original) == yaml.safe_load(candidate):
-        print("Storage definitions already present. No changes.")
-        return
     query = urlencode(dict(auth=args.auth, module=args.module, target=args.target))
+    candidate = None
     with tempfile.TemporaryDirectory() as tmp:
         test = Path(tmp) / "snmp.yml"
-        test.write_bytes(candidate)
-        test.chmod(0o600)
-        text = test_exporter(info["Image"], test, path, query)
-        indexes = read_table(text)
-        if not indexes or not re.search(r"^sysUpTime(?:\{| )", text, re.M):
-            raise SystemExit(
-                "No complete storage rows or uptime. Live module unchanged."
-            )
-        print(
-            len(indexes),
-            "complete storage rows. Verify descriptions include your volumes:",
+        for layout in (*LAYOUTS, "host-resources"):
+            print("Probing", layout, flush=True)
+            cfg = yaml.safe_load(original)
+            if layout == "host-resources":
+                extend(cfg, args.module)
+            else:
+                extend_qnap(cfg, args.module, layout)
+            proposed = yaml.safe_dump(cfg, sort_keys=False).encode()
+            test.write_bytes(proposed)
+            test.chmod(0o600)
+            try:
+                text = test_exporter(info["Image"], test, path, query)
+            except (HTTPError, URLError, TimeoutError) as exc:
+                print("Scrape failed:", type(exc).__name__)
+                continue
+            if not re.search(r"^sysUpTime(?:\{| )", text, re.M):
+                print("Uptime not returned; skipping")
+                continue
+            if layout == "host-resources":
+                indexes = read_table(text)
+                if not indexes:
+                    print("No complete storage rows")
+                    continue
+                print(len(indexes), "complete storage rows")
+                for line in text.splitlines():
+                    if line.startswith("hrStorageSize{"):
+                        print(line)
+            else:
+                rows = qnap_rows(text)
+                if not rows:
+                    print("No complete QNAP volume rows")
+                    continue
+                print(len(rows), "complete QNAP volume rows")
+                for idx, row in rows.items():
+                    print(idx, json.dumps(row, ensure_ascii=True))
+            candidate = proposed
+            print("Selected layout:", layout)
+            break
+    if candidate is None:
+        raise SystemExit(
+            "No supported storage table returned complete data. Live module unchanged."
         )
-        for line in text.splitlines():
-            if line.startswith("hrStorageSize{"):
-                print(line)
+    if yaml.safe_load(original) == yaml.safe_load(candidate):
+        print("Live definitions already match the tested configuration. No changes.")
+        return
     if not args.apply:
         print("Test only. Add --apply after confirming the expected volumes.")
         return

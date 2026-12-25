@@ -17,35 +17,37 @@ export function inventory(items:Store[],targets:Target[],storage:string,now:numb
  }
  return rows.map(r=>{
   const t=targets.find(t=>t.host===r.host&&t.job===r.job)
-  const f=r.fields, nas=r.job==='qnap'
+  const f=r.fields, nas=r.job==='qnap',vendor=nas&&r.extra.startsWith('QNAP '),legacy=vendor&&typeof f.totalText==='string'&&typeof f.freeText==='string'
   const at=r.source?r.at:t?.stamp
   const elapsed=Number.isFinite(at)?now-at!:NaN
   let status='Partial',level=1,note='',show=true
-  const source=r.source==='kioskAt'?'ZFS inventory':r.source==='storageAt'?'Storage writer':r.source==='zfsAt'?'ZFS writer':nas?'SNMP':'Node exporter'
-  const state=String(f.state||'').toUpperCase()
-  const size=nas?f.blocks*f.units:f.size
-  const free=nas?(f.blocks-f.usedBlocks)*f.units:f.free??f.available
-  const valid=size>0&&free>=0&&free<=size&&(!nas||f.units>0)
+  const source=r.source==='kioskAt'?'ZFS inventory':r.source==='storageAt'?'Storage writer':r.source==='zfsAt'?'ZFS writer':vendor?'QNAP SNMP':nas?'SNMP':'Node exporter'
+  const state=String(f.state||'').trim().toUpperCase()
+  const size=nas&&!vendor?f.blocks*f.units:f.size
+  const free=nas&&!vendor?(f.blocks-f.usedBlocks)*f.units:f.free??f.available
+  const valid=size>0&&free>=0&&free<=size&&(!nas||vendor||f.units>0)
   if(errors.includes('storage')||errors.includes('targets')){status='Query failed';level=2;show=false;note='Check Prometheus query errors.'}
   else if(t?.state!=='up'){status=t?.state||'No target';level=2;show=false;note='Check the target in Services.'}
-  else if(r.kind==='Source'){status=nas?'Agent up':'No pool report';show=false;note=nas?'SNMP is reachable. No volume table was returned. Check hrStorageSize and the SNMP module.':'No pool metrics returned. Check the ZFS textfile writer. Mount readings are independent.'}
+  else if(r.kind==='Source'){status=nas?'Agent up':'No pool report';show=false;note=nas?'SNMP is reachable. No volume table was returned. Run the QNAP storage helper on the exporter host.':'No pool metrics returned. Check the ZFS textfile writer. Mount readings are independent.'}
   else if(r.ambiguous){status='Conflicting data';level=2;show=false;note='More than one value for this identity. Check exporter labels.'}
   else if(!Number.isFinite(elapsed)||elapsed< -30||(r.source&&elapsed>=900)){
     status=!Number.isFinite(elapsed)?'No timestamp':elapsed<0?'Clock skew':'Stale'
     level=2;show=false;note='Check '+(r.source==='kioskAt'?'gamehendge-kiosk-zfs.timer':r.source==='storageAt'?'gamehendge_storage_last_success_seconds':r.source==='zfsAt'?'gamehendge_zfs_collector_last_success_seconds':'the scrape timestamp')
   }
-  else if(f.online===0||f.smart===0||f.present===0||f.ioError===1||['FAULTED','DEGRADED','OFFLINE','UNAVAIL','REMOVED','SUSPENDED'].includes(state)){status=state&&state!=='ONLINE'?state:'Fault';level=3}
+  else if(f.online===0||f.smart===0||f.present===0||f.ioError===1||['FAULTED','FAILED','ERROR','DEGRADED','OFFLINE','UNAVAIL','UNAVAILABLE','REMOVED','SUSPENDED','NOT READY'].includes(state)){status=state&&state!=='ONLINE'?state:'Fault';level=3}
   else if(f.collected===0||f.pending>0||f.uncorrectable>0||f.read>0||f.write>0||f.checksum>0){status='Inspect';level=2}
   else if(valid&&free/size<=.1){status='Low space';level=2}
+  else if(vendor&&['READY','NORMAL','GOOD','HEALTHY','ONLINE'].includes(state)){status=state;level=0;note='Reported volume status · RAID health not measured.'}
   else if(state&&state!=='ONLINE'){status=state;level=2}
   else if(f.readonly===1){status='Read only'}
   else if(f.online===1||state==='ONLINE'||f.smart===1){status='Healthy';level=0}
   else if(valid&&r.kind==='Mount'&&f.ioError===0){status='Mounted';level=0}
-  else if(valid||Number.isFinite(f.available)){status='Capacity';note='Capacity only · no array health signal.'}
+  else if(valid||legacy||Number.isFinite(f.available)){status='Capacity';note='Capacity only · no array health signal.'}
   else if(f.present===1)status='Present'
   const details: [string,string][]=[]
   if(show){
-    if(size>0)details.push(['Total',bytes(size)])
+    if(legacy){details.push(['Total (reported)',String(f.totalText)],['Free (reported)',String(f.freeText)])}
+    else if(size>0)details.push(['Total',bytes(size)])
     if(valid||(!nas&&!Number.isFinite(size)&&free>=0))details.push([r.kind==='Mount'||r.kind==='Dataset'?'Available':'Free',bytes(free)])
     for(const [key,label] of Object.entries(labels))if(f[key]!=null)details.push([label,key==='allocated'?bytes(f[key]):['present','smart','online','collected','readonly','ioError'].includes(key)?f[key]===1?'Yes':'No':String(f[key])])
   }
@@ -55,7 +57,7 @@ export function inventory(items:Store[],targets:Target[],storage:string,now:numb
 }
 type Rows=ReturnType<typeof inventory>
 export function overall(rows:Rows){
- return rows.some(r=>r.level===3)?'Fault':rows.some(r=>r.level===2)?'Check':!rows.length?'No reports':rows.some(r=>r.kind==='Source'||r.status==='Partial')?'Limited':rows.some(r=>r.kind==='Volume')?'Capacity only':rows.some(r=>r.level===0)?'Healthy':'Limited'
+ return rows.some(r=>r.level===3)?'Fault':rows.some(r=>r.level===2)?'Check':!rows.length?'No reports':rows.some(r=>r.kind==='Source'||r.status==='Partial')?'Limited':rows.some(r=>r.kind==='Volume'&&r.level===1)?'Capacity only':rows.some(r=>r.level===0)?'Healthy':'Limited'
 }
 export function Storage({rows,primary,nas,uptime}:{rows:Rows;primary:string;nas:string;uptime:string}){
  const [host,select]=useState(''),[id,pick]=useState('')

@@ -115,3 +115,17 @@ it('separates volume capacity, pool failures and stale disk health',async()=>{
  expect(old[0].details).not.toContainEqual(['Pool online','No'])
  expect(inventory([],[t],'node',2000,[])[0].status).toBe('Agent up')
 })
+
+it('reports QNAP vendor volume health and capacity without claiming RAID health',async()=>{
+ const {inventory,overall}=await import('./Storage')
+ const target={host:'archive',job:'qnap',stamp:2000,state:'up',seconds:.02,samples:15}
+ const pool={host:'archive',job:'qnap',name:'Data',extra:'QNAP 3',kind:'Volume',fields:{size:4096,free:1024,state:'Ready'} as any}
+ const [row]=inventory([pool],[target],'node',2000,[])
+ expect(row.status).toBe('READY')
+ expect(row.percent).toBe(75)
+ expect(row.note).toContain('RAID health not measured')
+ expect(overall([row])).toBe('Healthy')
+ const [legacy]=inventory([{...pool,fields:{totalText:'7.20 TB',freeText:'2.80 TB',state:'Ready'} as any}],[target],'node',2000,[])
+ expect(legacy.percent).toBeNull()
+ expect(legacy.details).toContainEqual(['Total (reported)','7.20 TB'])
+})

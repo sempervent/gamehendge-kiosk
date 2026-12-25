@@ -37,6 +37,14 @@ FS = dict(
     ioError="device_error",
 )
 HR = dict(units="AllocationUnits", blocks="Size", usedBlocks="Used")
+QNAP = dict(
+    size="size_bytes",
+    free="free_bytes",
+    state="state",
+    totalText="size_text",
+    freeText="free_text",
+)
+QNAP_PREFIX = "gamehendge_qnap_volume_"
 
 
 def queries(disk):
@@ -57,6 +65,10 @@ def queries(disk):
         "storageAt": "gamehendge_storage_last_success_seconds" + disk,
         "zfsAt": "gamehendge_zfs_collector_last_success_seconds" + disk,
         **{"fs_" + k: "node_filesystem_" + suffix + mount for k, suffix in FS.items()},
+        **{
+            "qnap_" + k: QNAP_PREFIX + suffix + '{job="qnap"}'
+            for k, suffix in QNAP.items()
+        },
         **{
             "hr_" + k: "hrStorage" + suffix + '{job="qnap"}' for k, suffix in HR.items()
         },
@@ -80,7 +92,17 @@ def inventory_rows(rows, targets, mode, now=None):
         live = key.startswith("live_")
         if live:
             key = key[5:]
-        if key.startswith("hr_"):
+        if key.startswith("qnap_"):
+            index = m.get("qnapVolumeIndex", "")
+            if not index:
+                continue
+            name = m.get("qnapVolumeName") or ("Volume " + index)
+            kind, key, extra = "Volume", key[5:], "QNAP " + index
+            if key in ("state", "totalText", "freeText"):
+                value = m.get(QNAP_PREFIX + QNAP[key], "")
+                if not value:
+                    continue
+        elif key.startswith("hr_"):
             index = m.get("hrStorageIndex", "")
             name = m.get("hrStorageDescr") or ("Volume " + index)
             if not index and not m.get("hrStorageDescr"):
@@ -94,6 +116,8 @@ def inventory_rows(rows, targets, mode, now=None):
                     "memory buffers",
                     "cached memory",
                     "shared memory",
+                    "ram",
+                    "swap",
                 )
             ):
                 continue
@@ -161,8 +185,28 @@ def inventory_rows(rows, targets, mode, now=None):
             source = "kioskAt"
         r["source"] = source
         r["at"] = min(clock(source), default=None)
+
+    # Prefer the vendor's inventory over duplicate generic host-resources rows.
+    def full_qnap(r):
+        f = r["fields"]
+        return (
+            r["kind"] == "Volume"
+            and r["extra"].startswith("QNAP ")
+            and (
+                (f.get("size", 0) > 0 and 0 <= f.get("free", -1) <= f["size"])
+                or (f.get("totalText") and f.get("freeText"))
+            )
+        )
+
+    vendor_hosts = {r["host"] for r in records.values() if full_qnap(r)}
     selected = {}
     for r in records.values():
+        if (
+            r["kind"] == "Volume"
+            and r["host"] in vendor_hosts
+            and not r["extra"].startswith("QNAP ")
+        ):
+            continue
         key = (
             r["host"],
             r["job"],
