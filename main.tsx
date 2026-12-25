@@ -1,3 +1,4 @@
+import {Storage,inventory,overall,type Store} from './Storage'
 import {useState,useEffect,useRef,Fragment} from 'react'
 import {createRoot} from 'react-dom/client'
 import {append,fleet,Panel,Signal,signals,type Sample} from './fleet'
@@ -5,14 +6,10 @@ import './style.css'
 
 export const pages=['Overview','Compute','Network','Storage','Services','IoT','Containers','AI','Power','Security','Resilience','Recovery','Alerts','Trends','Hosts','Scrapes']
 type Target={job:string;host:string;state:string;seconds:number;samples:number;stamp:number;interval:number}
-type Snapshot={zfsSource?:string;roles:Record<string,string>;targets:Target[];at:number;stats:Record<string,Record<string,number>>;errors:string[];alerts:string[][];power:[string,number][]}
+type Snapshot={stores?:Store[];zfsSource?:string;roles:Record<string,string>;targets:Target[];at:number;stats:Record<string,Record<string,number>>;errors:string[];alerts:string[][];power:[string,number][]}
 const num=(v:number,unit='',digits=0)=>Number.isFinite(v)?v.toFixed(digits)+unit:'—'
 const age=(s:number)=>!Number.isFinite(s)||s<0?'—':s>=86400?num(Math.floor(s/86400),'d ')+num(Math.floor(s/3600)%24,'h'):s>=3600?num(Math.floor(s/3600),'h ')+num(Math.floor(s/60)%60,'m'):s>=60?num(Math.floor(s/60),'m ')+num(Math.floor(s)%60,'s'):num(s,'s')
-const flag=(n:number)=>n===1?'Pass':n===0?'Failed':'—'
 const tone=(s:string)=>s==='up'?'good':['down','firing','failed','read only','not online'].includes(s)?'bad':'warn'
-export function storageTime(z:Record<string,number>,source='auto'){
- return source==='combined'?z.storageAt:source==='dedicated'?z.zfsAt:(z.zfsAt??z.storageAt)
-}
 const mark=(x:number,problem:number,normal:string,bad:string)=>x===problem?<b className="bad">{bad}</b>:x===1-problem?normal:'—'
 const metric=(x:number,limit:number,unit='')=><span className={x>=limit?'warn':''}>{num(x,unit)}</span>
 function Tag({s}:{s:string}){return <b className={tone(s)}>{s}</b>}
@@ -57,15 +54,11 @@ export function Console(){
    if(d?.roles&&Number.isFinite(d.at))record(old=>append(old,{at:d.at,...current}))
  },[d?.at])
  const focus=hosts.includes(selected)?selected:hosts[0]
- const nasTarget=find(roles.nas,'qnap'),nas=state(roles.nas,'qnap'),ex=state(roles.monitor,'snmp-exporter')
+ const nasTarget=find(roles.nas,'qnap'),nas=state(roles.nas,'qnap')
  const q=nas==='up'?stats('nas'):{}
  const uptime=Math.abs(q.uptimeStamp-(nasTarget?.stamp||0))<5?age(q.uptime):'—'
- const z=state(roles.storage)==='up'?stats('storage'):{}
- const recent=(t:number)=>now-t>=-30&&now-t<900
- const poolAt=storageTime(z,d?.zfsSource)
- const pool=recent(poolAt)?z:{}
- const smart=recent(z.storageAt)?z:{}
- const poolState=pool.online===1?'Online':pool.online===0?'Not online':d?.errors.includes('storage')?'Query failed':state(roles.storage)!=='up'?'Host unavailable':!Number.isFinite(poolAt)?'No report':recent(poolAt)?'No pool data':now<poolAt?'Clock skew':'Stale'
+ const stores=inventory(d?.stores||[],targets,roles.storage,now,d?.errors||[])
+ const summaryFor=(host:string)=>overall(stores.filter(r=>r.host===host))
  const ha=state(roles.automation,'homeassistant')==='up'
  const home=ha?stats('home'):{}
  const a=stats(roles.ai),ai=state(roles.ai)==='up'?a:{}
@@ -94,13 +87,14 @@ export function Console(){
    if(now-m.backupAt>36*3600)issue(h,'Backup overdue',age(now-m.backupAt))
    if(now-m.restoreAt>90*86400)issue(h,'Restore test overdue',age(now-m.restoreAt))
  }
- if(pool.online===0)issues.push([roles.storage,'ZFS','not online'])
- if(smart.smart===0||smart.collected===0||smart.pending>0)issues.push([roles.storage,'SMART','inspect disks'])
- if(pool.checksum>0||pool.read>0||pool.write>0)issues.push([roles.storage,'ZFS counters','inspect'])
- const storageUp=state(roles.storage)==='up'&&!d?.errors.includes('storage')
- if(storageUp&&!Number.isFinite(pool.online))issue(roles.storage,'ZFS collector',!Number.isFinite(poolAt)?'no timestamp':recent(poolAt)?'no pool metric':now<poolAt?'clock skew':'stale '+age(now-poolAt))
- if(storageUp&&!Number.isFinite(smart.smart))issue(roles.storage,'SMART collector',!Number.isFinite(z.storageAt)?'no timestamp':recent(z.storageAt)?'no health metric':now<z.storageAt?'clock skew':'stale '+age(now-z.storageAt))
- if(nas==='up'&&!d?.errors.includes('nas')&&uptime==='—')issues.push([roles.nas,'Agent uptime','missing'])
+ const seen=new Set<string>()
+ for(const r of stores){
+   if(r.level<2||state(r.host,r.job)!=='up'||d?.errors.includes('storage'))continue
+   const name=['Stale','No timestamp','Clock skew'].includes(r.status)?r.sourceName:r.name
+   const key=JSON.stringify([r.host,name,r.status])
+   if(!seen.has(key))issue(r.host,name,r.status.toLowerCase())
+   seen.add(key)
+ }
  const summary=offline?'API offline':stale?'Stale':!d?'Connecting':d.errors.includes('targets')?'Prometheus error':d.errors.length?'Partial':broken.length?'Check targets':'Data live'
  const table=(headers:string[],rows:React.ReactNode[][])=><div className="table" style={{gridTemplateColumns:page===15?"1.45fr 1fr 1fr .85fr 1.35fr":'1.35fr '+ '1fr '.repeat(headers.length-1)}}>{headers.map(x=><small key={x}>{x}</small>)}{rows.map((r,i)=><Fragment key={i}>{r.map((v,j)=><span key={j}>{v}</span>)}</Fragment>)}</div>
  const checks=(group:string,label:string,columns:[string,(r:typeof security[number])=>React.ReactNode][])=>{
@@ -124,9 +118,8 @@ export function Console(){
    <small>{hosts.filter(h=>state(h)==='up').length} / {hosts.length} Linux hosts · {roles.monitor}</small>
  </Panel>
  <Panel title="Host averages" open={()=>go(1)}><span className="pair">{signals.slice(0,2).map(k=><Signal key={k} name={k} current={current[k]} history={history}/>)}</span></Panel>
- <Panel title="Storage" open={()=>go(3)}>
-   <span className="line">{roles.storage} · ZFS <b className={pool.online===0?'bad':pool.online===1?'good':'warn'}>{poolState}</b></span>
-   <span className="line">{roles.nas} · SNMP <Tag s={nas}/></span>
+ <Panel title={'Storage · '+overall(stores)} open={()=>go(3)}>
+   {[roles.storage,roles.nas].map(h=><span className="line" key={h}>{h}<b className={{Healthy:'good',Fault:'bad',Check:'warn',Limited:'','Capacity only':'','No reports':''}[summaryFor(h)]}>{summaryFor(h)}</b></span>)}
    <small>Agent uptime · {uptime}</small>
  </Panel>
  <Panel title="Network · host totals" open={()=>go(13)}><span className="pair">{signals.slice(2).map(k=><Signal key={k} name={k} current={current[k]} history={history}/>)}</span></Panel>
@@ -138,22 +131,7 @@ export function Console(){
  </div>
  case 1:return table(['Host','Scrape','CPU · 2m','Memory','Load · 1m','Uptime'],hosts.map(h=>[h,<Tag s={state(h)}/>,<Meter v={node(h).cpu}/>,<Meter v={node(h).ram}/>,num(node(h).load,'',2),age(node(h).boot)]))
  case 2:return table(['Host · filtered interfaces','Receive · Mb/s','Transmit · Mb/s','Scrape age'],hosts.map(h=>[h,num(node(h).rx,'',3),num(node(h).tx,'',3),age(now-(find(h)?.stamp??NaN))]))
- case 3:return <div className="three">
- <article><h2>{roles.storage} <Tag s={state(roles.storage)}/></h2>
- <p>ZFS pools <em>{poolState}</em></p>{recent(poolAt)&&<><p>Free / total TiB <em>{num(pool.free/2**40,'',2)} / {num(pool.size/2**40,'',2)}</em></p>
- <p>Read / write / checksum <em>{[pool.read,pool.write,pool.checksum].map(x=>num(x)).join(' / ')}</em></p>
- <p>Dataset available <em>{num(pool.available/2**40," TiB",1)}</em></p>
- <small>Pool report · {age(now-poolAt)}</small></>}</article>
- <article><h2>{roles.nas} <Tag s={nas}/></h2>
- <p>Exporter <Tag s={ex}/></p><p>Agent uptime <em>{uptime}</em></p>
- <p>Scrape <em>{nas==='up'?num((nasTarget?.seconds??NaN)*1000,' ms',2):'—'}</em></p>
- <p>Samples / retries <em>{nas==='up'?num(nasTarget!.samples):'—'} / {num(q.retries)}</em></p>
- <p>Sample age <em>{age(now-(nasTarget?.stamp??NaN))}</em></p><small>SNMP agent · uptime and scrape health</small></article>
- <article><h2>Disk health · {roles.storage}</h2>
- {recent(z.storageAt)?<>
- <p>SMART <em>{flag(smart.smart)}</em></p><p>Collection <em>{flag(smart.collected)}</em></p>
- <p>Pending sectors <em>{num(smart.pending)}</em></p><p>Hottest disk <em>{num(smart.hot,' °C')}</em></p>
- <small>Disk report · {age(now-z.storageAt)}</small></>:<p>{!storageUp?'Storage source unavailable':!Number.isFinite(z.storageAt)?'No SMART report':now<z.storageAt?'Clock skew':'Stale report · '+age(now-z.storageAt)}</p>}</article></div>
+ case 3:return <Storage rows={stores} primary={roles.storage} nas={roles.nas} uptime={uptime}/>
  case 4:return <div className="services">{targets.map(t=><section key={t.job+t.host}><strong>{t.host}<Tag s={t.state}/></strong><small>{t.job} · {age(now-t.stamp)}</small></section>)}</div>
  case 5:return <div className="three"><Tile name="Home Assistant" value={state(roles.automation,'homeassistant')} hint={roles.automation+" · scrape status"}/><Tile name="Entity availability" value={num(home.available)+' / '+num(home.entities)} hint="Reported available / total"/><Tile name="Binary sensors" value={num(home.binary)} hint="Reporting series"/></div>
  case 6:return table(['cAdvisor','Scrape','Image series','CPU cores · 2m','Working set'],targets.filter(t=>t.job==='cadvisor').map(t=>t.host).map(h=>{const s=state(h,'cadvisor'),v=s==='up'?stats(h):{};return [h,<Tag s={s}/>,num(v.count),num(v.cores,'',2),num(v.working,' GiB',2)]}))

@@ -6,7 +6,7 @@ from urllib.request import urlopen
 
 with urlopen("http://127.0.0.1:8787/api/status", timeout=25) as response:
     d = json.load(response)
-if d.get("release") != "0.3.0":
+if d.get("release") != "0.4.0":
     raise SystemExit(
         "Console upgrade not confirmed. Check /api/status and the running service."
     )
@@ -39,10 +39,19 @@ for t in d["targets"]:
 print("yes = reported, including zero. Dash = unavailable.")
 print("Storage timestamp policy", d["zfsSource"])
 z = d["stats"].get("storage", {})
-for field in ("storageAt", "zfsAt"):
+for field in ("storageAt", "zfsAt", "kioskAt"):
+    if field not in z:
+        continue
     print(
         field, round(time.time() - z[field]) if field in z else "unknown", "seconds old"
     )
-print("Storage fields", sorted(z))
+for store in d.get("stores", []):
+    print(
+        store["host"],
+        store["kind"],
+        store["name"],
+        store.get("source", store["job"]),
+        sorted(store["fields"]),
+    )
 if d["errors"] or any(t["state"] != "up" for t in d["targets"]):
     raise SystemExit("Inspect Services and Alerts.")

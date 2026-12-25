@@ -23,11 +23,7 @@ it('renders inventory, storage and circular navigation',async()=>{
  await act(async()=>root.unmount())
 })
 
-it('keeps collector ownership explicit and stale SSH samples unknown',async()=>{
- const {storageTime}=await import('./main')
- expect(storageTime({zfsAt:1,storageAt:2},'combined')).toBe(2)
- expect(storageTime({zfsAt:1,storageAt:2},'dedicated')).toBe(1)
- expect(storageTime({storageAt:2},'dedicated')).toBeUndefined()
+it('excludes stale SSH samples',async()=>{
  const stamp=Date.now()/1000
  const targets=['fresh','old'].map(host=>({host,job:'node-exporter',state:'up',stamp,interval:15}))
  vi.stubGlobal('fetch',async()=>({ok:true,json:async()=>({targets,at:stamp,roles:{},stats:{
@@ -51,7 +47,7 @@ it.each([
  const stamp=Date.now()/1000
  const targets=['alpha','beta'].map(host=>({host,job:'node-exporter',state:'up',stamp,interval:15}))
  vi.stubGlobal('fetch',async()=>({ok:true,json:async()=>({targets,at:stamp,roles:{storage:'alpha'},
-   stats:{alpha:{...stats,updates:0,oom:0},storage:{storageAt:stamp-1800,online:1,smart:1}},errors,alerts:[],power:[]})}))
+   stores:[{host:'alpha',job:'node-exporter',kind:'Pool',name:'tank',extra:'',fields:{online:1},source:'storageAt',at:stamp-1800}],stats:{alpha:{...stats,updates:0,oom:0}},errors,alerts:[],power:[]})}))
  const div=document.createElement('div'),root=createRoot(div)
  await act(async()=>root.render(<Console/>))
  const main=()=>div.querySelector('main')!
@@ -100,4 +96,20 @@ it('opens all views and keeps host readings separate',async()=>{
  await click('.picker button:nth-child(2)')
  expect(div.querySelector('article')?.textContent).toContain('76%')
  await act(async()=>root.unmount())
+})
+
+it('separates volume capacity, pool failures and stale disk health',async()=>{
+ const {inventory,overall}=await import('./Storage')
+ const t={host:'archive',job:'qnap',stamp:2000,state:'up',seconds:.02,samples:15}
+ const node={...t,host:'node',job:'node-exporter'}
+ const volume={host:t.host,job:t.job,name:'Data',extra:'1',kind:'Volume',fields:{units:4096,blocks:1024,usedBlocks:256}}
+ const pool={host:'node',job:node.job,name:'tank',extra:'',kind:'Pool',source:'zfsAt',at:1999,fields:{online:0}}
+ const rows=inventory([volume,pool],[t,node],'node',2000,[])
+ expect(overall(rows)).toBe('Fault')
+ expect(rows[1].percent).toBe(25)
+ expect(rows[1].details).toContainEqual(['Free','3.00 MiB'])
+ const old=inventory([{...pool,at:500}],[node],'node',2000,[])
+ expect(old[0].status).toBe('Stale')
+ expect(old[0].details).not.toContainEqual(['Pool online','No'])
+ expect(inventory([],[t],'node',2000,[])[0].status).toBe('Agent up')
 })

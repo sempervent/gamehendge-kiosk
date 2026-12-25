@@ -4,3 +4,4 @@
 !inventory.yaml
 !server.py
 !telemetry.py
+!stores.py

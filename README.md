@@ -81,3 +81,7 @@ Tap **All views** to jump to any of 16 screens. The overview shows one segment p
 - **Trends** shows up to ten minutes of browser session history. Reloading clears it. CPU and memory are arithmetic means across hosts reporting each metric. Traffic sums monitored host interfaces and can include both ends of a transfer. It does not measure WAN throughput.
 
 The dashboard reuses existing status snapshots. No new collectors or configuration keys are required.
+
+## Release 0.4.0
+
+Storage now includes per-host filtering, object-level health, capacity and source age. Tap a pool, dataset, disk, mount or SNMP volume to inspect it. See the storage inventory section of the operations guide for the optional ZFS and SNMP collection tools. The kiosk upgrade does not install them on other hosts.

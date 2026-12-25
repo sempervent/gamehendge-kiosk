@@ -78,3 +78,35 @@ Inspect the actual exporter directory and storage timer. Compare both embedded t
 ## Further coverage
 
 Prioritize a separate monitoring heartbeat and alert-delivery test. Next add supported security-update classification and source age per OS, administrative changes and remote access events from the gateway and identity providers, then TLS expiry and external availability for owned services. Collect explicit successful and failed backup jobs and per-dataset restore results. Keep raw logs in an access-controlled logging system and send low-cardinality aggregates to Prometheus. Review collector coverage after each new host and test restore and alert delivery on a recurring schedule. Remove retired hosts, collectors, rules and private inventory entries together.
+
+## Storage inventory in 0.4.0
+
+Open Storage, select a host on the left, then tap a row. Scroll each pane independently. The overview covers all inventory hosts. Fault indicates a negative measurement such as a degraded pool. Check includes low space (at most 10% free), read errors, stale writers and unreachable targets. Limited indicates missing coverage. Capacity only means the NAS reported space without a RAID health signal. Healthy applies to the checks received. A mounted filesystem alone cannot establish disk health.
+
+The status API exposes individual records in `stores`. The old `stats.storage` entry now contains writer clocks only. Filesystem names, dataset names and mount paths are visible to kiosk users. Avoid posting the entire payload publicly. The inventory covers supported mounted filesystems reported by configured node exporters, the storage role's custom metrics, and configured QNAP targets. Entries may represent several layers of one disk. Do not add their sizes. Unmounted shares and devices without exporter metrics cannot be enumerated.
+
+### Optional native ZFS inventory
+
+On the ZFS host, copy both monitoring/install_zfs.sh and monitoring/zfs_inventory.py to the same private directory. Run:
+
+```bash
+sudo python3 -I zfs_inventory.py
+sudo bash install_zfs.sh
+sudo systemctl status gamehendge-kiosk-zfs.timer --no-pager
+```
+
+The installer reads the running node exporter textfile directory. For a container or a nonstandard service, supply its existing host-side textfile directory as argument one. Confirm the path maps to the exporter. The new service reads zpool and zfs every two minutes, publishes a separate file and never changes the pool. It needs Python 3.7 or later, systemd and local ZFS utilities. A fresh dedicated inventory takes precedence for the matching pool or dataset. Older device and SMART data retain their own timestamps.
+
+To remove it, disable the timer with `sudo systemctl disable --now gamehendge-kiosk-zfs.timer`, stop the matching service, remove only gamehendge_kiosk_zfs.prom from that directory, the two gamehendge-kiosk-zfs unit files in /etc/systemd/system and /usr/local/libexec/gamehendge-kiosk-zfs. Then run `sudo systemctl daemon-reload`.
+
+### Optional SNMP storage table
+
+On the Linux Docker host install python3-yaml. Find the exporter with `docker ps --format '{{.Names}} {{.Image}}'`. Use the module, auth profile name and target from the existing Prometheus scrape. This helper expects the default /etc/snmp_exporter/snmp.yml bind mount and a single plain YAML configuration.
+
+```bash
+sudo python3 -I snmp_storage.py --container "$container" --module "$module" --auth "$profile" --target "$target"
+```
+
+It tests the running image with a temporary loopback listener on 19117. It uses the existing credential file locally. Inspect the returned descriptions. If the expected data volumes are present, repeat with --apply. This rewrites YAML formatting and comments, saves a private backup beside the file, and restarts the exporter. If configuration is generated, update its source of truth too. Check scrape duration against the Prometheus timeout and confirm the target stays up. To roll back, copy the printed backup over the original host file and restart that exporter. No change to Prometheus routing is required.
+
+A successful uptime scrape cannot establish that the NAS supports HOST-RESOURCES-MIB. If standard volume data is absent, inspect the model-specific NAS MIB before mapping vendor metrics. No RAID status is inferred from free space.

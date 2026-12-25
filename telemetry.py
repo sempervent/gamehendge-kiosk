@@ -1,5 +1,6 @@
 """Read-only Gamehendge console. Each worker serves one cached inventory."""
 
+import stores
 import json, logging, math, os, threading, time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -98,24 +99,7 @@ groups = {
         uptimeStamp="timestamp(sysUpTime" + nas + ")",
         retries="snmp_scrape_packets_retried" + nas,
     ),
-    "storage": {
-        key: agg + "(gamehendge_" + suffix + disk + ")"
-        for key, agg, suffix in [
-            ("online", "min", "zfs_pool_online"),
-            ("free", "sum", "zfs_pool_free_bytes"),
-            ("available", "min", "zfs_dataset_available_bytes"),
-            ("size", "sum", "zfs_pool_size_bytes"),
-            ("checksum", "sum", "zfs_device_checksum_errors"),
-            ("read", "sum", "zfs_device_read_errors"),
-            ("write", "sum", "zfs_device_write_errors"),
-            ("smart", "min", "smart_health_passed"),
-            ("collected", "min", "smart_collect_success"),
-            ("pending", "sum", "smart_pending_sectors"),
-            ("hot", "max", "smart_temperature_celsius"),
-            ("storageAt", "min", "storage_last_success_seconds"),
-            ("zfsAt", "min", "zfs_collector_last_success_seconds"),
-        ]
-    },
+    "storage": stores.queries(disk),
     "alerts": dict(
         firing='ALERTS{alertstate="firing"}',
         pendingAlerts='ALERTS{alertstate="pending"}',
@@ -151,6 +135,8 @@ def assemble(results, now):
     alerts = []
     power = []
     for group, rows in results.items():
+        if group == "storage":
+            continue
         for key, m, v in rows:
             h = m.get("host", "")
             if group == "targets":
@@ -198,9 +184,14 @@ def assemble(results, now):
                 else ("up" if row["up"] == 1 else "down")
             )
         targets.append({**t, **row, "state": state})
+    mode = os.getenv("ZFS_TIMESTAMP_SOURCE", "auto")
+    items, clocks = stores.inventory_rows(results.get("storage", []), targets, mode, now)
+    if clocks or items:
+        stats["storage"] = clocks
     return dict(
+        stores=items,
         at=now,
-        release="0.3.0",
+        release="0.4.0",
         zfsSource=os.getenv("ZFS_TIMESTAMP_SOURCE", "auto"),
         roles=roles,
         targets=targets,
