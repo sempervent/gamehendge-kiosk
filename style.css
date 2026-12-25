@@ -73,7 +73,26 @@ article p{border-bottom:1px solid #273739}
 .tile strong,.power strong{font:600 29px var(--mono);line-height:1.2;color:var(--phosphor)}
 section strong{justify-content:space-between;gap:8px}
 section small,.tile small{font-size:14px}
-.views{grid-template:repeat(4,1fr)/repeat(4,minmax(0,1fr))}
+.views{grid-template:repeat(5,1fr)/repeat(4,minmax(0,1fr))}
+.ops{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));grid-template-rows:70px minmax(0,1fr) 44px;gap:6px;height:100%}
+.opstat{display:flex;flex-direction:column;justify-content:center;gap:2px;padding:6px 10px;border:1px solid var(--edge);background:linear-gradient(135deg,#19272a,#101a1d);overflow:hidden}
+.opstat strong{font:600 18px var(--mono);color:var(--phosphor);line-height:1.15}
+.opstat small{overflow:visible;white-space:nowrap}
+.oplist{grid-column:1/-1;display:flex;flex-direction:column;gap:4px;min-height:0;overflow:auto}
+.oplist button,.filters button{display:grid;grid-template-columns:52px minmax(0,1fr) minmax(180px,.8fr);align-items:center;gap:8px;min-height:34px;padding:4px 8px;text-align:left}
+.oplist span,.oplist small{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.opnote{grid-column:1/-1;padding:6px 10px}
+.opnote p,.opnote h2{height:auto;margin:0}
+main>.finding{margin-bottom:6px;min-height:32px}
+.actions,.incident{display:grid;gap:8px;height:100%}
+.actions{grid-template-rows:42px minmax(0,1fr)}
+.filters{display:flex;gap:6px;overflow:auto}
+.filters button{display:flex;min-height:36px;padding:0 10px;font:600 13px var(--mono);text-transform:uppercase}
+.incident{grid-template-columns:1fr 1.2fr 1.2fr}
+.incident article{overflow:auto}
+.incident p{height:auto;min-height:24px;align-items:flex-start}
+.incident em{white-space:normal;text-align:right}
+.incident button{margin-top:8px;height:36px}
 .views button{font:600 16px var(--mono);text-transform:uppercase}
 .overview{grid-template-columns:1.03fr 1.13fr 1fr;grid-template-rows:1fr 1fr 42px}
 .panel{padding:9px 15px;display:flex;flex-direction:column;justify-content:space-between;min-width:0;align-items:stretch;font-size:16px;font-weight:500}
