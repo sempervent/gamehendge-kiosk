@@ -12,29 +12,7 @@ if [[ ${1:-} == remove ]]; then
   echo 'Timer removed. Evidence helper and textfiles retained for backup jobs.'
   exit
 fi
-directory=$(python3 - <<'PY'
-import pathlib,re
-dirs=set()
-for p in pathlib.Path('/proc').glob('[0-9]*/cmdline'):
-    try:
-        argv=p.read_bytes().decode(errors='replace').split('\0')
-    except OSError:
-        continue
-    if pathlib.Path(argv[0]).name not in ('node_exporter','prometheus-node-exporter'):
-        continue
-    for i,a in enumerate(argv):
-        if a.startswith('--collector.textfile.directory='):
-            dirs.add(a.partition('=')[2])
-        elif a=='--collector.textfile.directory':
-            dirs.add(argv[i+1])
-if len(dirs)!=1:
-    raise SystemExit('Expected one explicit textfile directory across running exporters. Check their arguments.')
-d=dirs.pop()
-if not re.fullmatch(r'/[a-zA-Z0-9_./-]+',d) or '..' in d or not pathlib.Path(d).is_dir():
-    raise SystemExit('Invalid or absent textfile directory.')
-print(d)
-PY
-)
+directory=$(python3 textfile_dir.py)
 echo "Exporter directory: $directory"
 install -d -m 755 /usr/local/lib/gamehendge
 install -m 755 evidence.py "$script"

@@ -295,7 +295,7 @@ it('shows operations queue, evidence and unknown coverage',async()=>{
   targets:[{host:'nas-example',job:'qnap',state:'up',stamp,interval:120}],
   at:stamp,errors:[],roles:{nas:'nas-example',storage:'storage-example',monitor:'monitor-example',automation:'automation-example',ai:'ai-example',secondary:'secondary-example'},
   stats:{},alerts:[],power:[],
-  operations:{assessment:'Action required',counts:{critical:0,urgent:1,investigate:0,maintenance:0,coverage:1},queue:[incident,{...incident,id:'GH.QNAP.COVERAGE:appliance:nas-example',title:'nas-example RAID and disk telemetry unavailable',severity:'P4',queue:'Improve monitoring coverage',evidence:['Successful SNMP collection does not establish healthy RAID.']}],incidents:[incident],events:[],engine:{state:'ok',durationMs:4},limitations:['RAID health is unknown unless vendor RAID tables report.']}
+  operations:{assessment:'Action required',counts:{critical:0,urgent:1,investigate:0,maintenance:0,coverage:1},queue:[incident,{...incident,id:'GH.QNAP.COVERAGE:appliance:nas-example',title:'nas-example RAID and disk telemetry unavailable',severity:'P4',queue:'Improve monitoring coverage',evidence:['Successful SNMP collection does not establish healthy RAID.']}],incidents:[incident],events:[],engine:{state:'ok',durationMs:4},limitations:['RAID health is unknown unless vendor RAID tables report.'],reconciliation:{newlyDetected:[incident.id],investigating:[],recovering:[],recentlyResolved:[],maintenance:[],coverage:['GH.QNAP.COVERAGE:appliance:nas-example']}}
  })}))
  const div=document.createElement('div'),root=createRoot(div)
  await act(async()=>root.render(<Console/>))
@@ -303,6 +303,8 @@ it('shows operations queue, evidence and unknown coverage',async()=>{
  expect(div.textContent).toContain('data capacity pressure')
  expect(div.textContent).toContain('Unknown is not healthy')
  expect(div.textContent).toContain('categories do not overlap')
+ expect(div.textContent).toContain('New 1')
+ expect(div.textContent).toContain('Resolved 0')
  await act(async()=>[...div.querySelectorAll('.oplist button')].find(b=>b.textContent?.includes('data capacity pressure'))!.click())
  expect(div.textContent).toContain('Used 91.3%')
  expect(div.textContent).toContain('Inspect the largest consumers')

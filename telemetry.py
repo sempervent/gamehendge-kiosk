@@ -68,6 +68,11 @@ groups = {
         authAccepted="sum by(host)(gamehendge_ssh_accepted_15m" + node + ")",
         backupAt="min by(host)(gamehendge_backup_last_success_seconds" + node + ")",
         restoreAt="min by(host)(gamehendge_restore_last_verified_seconds" + node + ")",
+        inferenceUp="max by(host)(gamehendge_inference_up" + node + ")",
+        inferenceInventory="max by(host)(gamehendge_inference_inventory_up" + node + ")",
+        inferenceModels="max by(host)(gamehendge_inference_models" + node + ")",
+        inferenceAccelerator="max by(host)(gamehendge_inference_accelerator_health" + node + ")",
+        inferenceAt="max by(host)(gamehendge_inference_collected_seconds" + node + ")",
     ),
     "resilience": dict(
         freeRoot='min by(host)(100 * node_filesystem_avail_bytes{job="node-exporter",mountpoint="/"} / node_filesystem_size_bytes{job="node-exporter",mountpoint="/"})',
@@ -165,7 +170,7 @@ def assemble(results, now):
     alerts = []
     power = []
     for group, rows in results.items():
-        if group in ("storage", "sensors", "haEntities"):
+        if group in ("storage", "sensors", "haEntities", "targetErrors"):
             continue
         for key, m, v in rows:
             h = m.get("host", "")
@@ -223,7 +228,7 @@ def assemble(results, now):
     return dict(
         stores=items,
         at=now,
-        release="0.6.1",
+        release="0.6.3",
         zfsSource=os.getenv("ZFS_TIMESTAMP_SOURCE", "auto"),
         roles=roles,
         targets=targets,
@@ -302,12 +307,28 @@ def _ha_entities():
     return rows
 
 
+def _target_errors():
+    req = Request(PROM + "/api/v1/targets")
+    with urlopen(req, timeout=7) as response:
+        result = json.load(response)
+    if result.get("status") != "success":
+        raise ValueError("incomplete response")
+    found = {}
+    for item in (result.get("data") or {}).get("activeTargets") or []:
+        labels = item.get("labels") or {}
+        host, job = labels.get("host"), labels.get("job")
+        if host and job:
+            found[(host, job)] = str(item.get("lastError") or "")
+    return found
+
+
 def refresh():
     results = {}
-    with ThreadPoolExecutor(max_workers=5) as pool:
+    with ThreadPoolExecutor(max_workers=6) as pool:
         jobs = {k: pool.submit(query, v) for k, v in groups.items()}
         jobs["sensors"] = pool.submit(_sensors)
         jobs["haEntities"] = pool.submit(_ha_entities)
+        jobs["targetErrors"] = pool.submit(_target_errors)
         for group, job in jobs.items():
             try:
                 results[group] = job.result()
@@ -317,6 +338,12 @@ def refresh():
     extra_errors = [name for name in ("sensors", "haEntities") if name not in results]
     if extra_errors:
         assembled["errors"] = sorted(set(assembled.get("errors") or []) | set(extra_errors))
+    errors = results.get("targetErrors") or {}
+    for target in assembled.get("targets") or []:
+        last_error = errors.get((target.get("host"), target.get("job")))
+        if last_error:
+            target["lastError"] = last_error
+            target["error"] = last_error
     return assembled
 
 

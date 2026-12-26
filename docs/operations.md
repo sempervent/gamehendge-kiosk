@@ -2,9 +2,9 @@
 
 ## Deploy and verify
 
-From an existing native clone, run git pull --ff-only, then sudo bash manage.sh upgrade. This preserves your current launcher and reads the private .env in the checkout. Reload Chromium. The legacy /healthz console field stays at 0.1.0 for older startup scripts. Use /api/status for the application release. Release 0.6.1 also exposes /api/operations. Incident history is stored in the systemd state directory and is preserved across application upgrades.
+From an existing native clone, run git pull --ff-only, then sudo bash manage.sh upgrade. This preserves your current launcher and reads the private .env in the checkout. Reload Chromium. The legacy /healthz console field stays at 0.1.0 for older startup scripts. Use /api/status for the application release. Release 0.6.3 also exposes /api/operations. Incident history is stored in the systemd state directory and is preserved across application upgrades.
 
-Optional private policy belongs in ops-policy.json or OPS_POLICY. Copy ops-policy.example.json and keep the private file out of git.
+Optional private policy belongs in ops-policy.json or OPS_POLICY. Copy ops-policy.example.json and keep the private file out of git. The native service uses DynamicUser, so the installed policy must be readable by that service user. `manage.sh` installs it mode 644. `.env` remains mode 600 because systemd reads it before dropping privileges.
 
     curl -fsS http://127.0.0.1:8787/api/status | python3 -c '
     import json,sys
@@ -35,13 +35,13 @@ No host-specific identifiers are needed in source control. Keep the API on loopb
 
 ## Optional SSH collection
 
-Pilot on one systemd host running Node Exporter with an explicit textfile directory. Review monitoring/install.sh and evidence.py first. Use a trusted copy of the repository. Run on the monitored host, independently of the kiosk service.
+Pilot on one systemd host running Node Exporter. Review monitoring/install.sh, monitoring/textfile_dir.py and evidence.py first. Use a trusted copy of the repository. Run on the monitored host, independently of the kiosk service. The installer uses an explicit `--collector.textfile.directory` when present, otherwise the Node Exporter default `/var/lib/prometheus/node-exporter`. Copying `evidence.py` alone does not install the timer.
 
     sudo bash monitoring/install.sh
     systemctl list-timers gamehendge-auth.timer
     sudo journalctl -u gamehendge-auth.service -n 12 --no-pager
 
-The installer discovers one explicit exporter directory, installs the helper and a two-minute systemd timer, and performs an initial run. It does not modify the exporter, SSH service or firewall. The service reads the system journal as root and writes only aggregate counts and a timestamp. It requires an active SSH unit or socket and at least 15 minutes of uptime and journal history. A young journal can cause the initial command to exit unsuccessfully. The timer remains installed. Investigate unexpected errors before expanding deployment.
+The installer discovers the exporter directory, installs the helper and a two-minute systemd timer, and performs an initial run. It does not modify the exporter, SSH service or firewall. The service reads the system journal as root and writes only aggregate counts and a timestamp. It requires an active SSH unit or socket and at least 15 minutes of uptime and journal history. A young journal can cause the initial command to exit unsuccessfully. The timer remains installed. Investigate unexpected errors before expanding deployment.
 
 The collector matches standard English OpenSSH Failed/Accepted messages from sshd, sshd-session and sshd-auth. Confirm the journal actually receives those messages on this OS by comparing an ordinary known successful SSH session with the next sample. No log messages, users or client addresses are exported. Rotation, forwarding, filtering and nonstandard authentication can make these counts incomplete. They do not cover application, VPN or NAS logins. A sample older than five minutes is hidden.
 
@@ -76,6 +76,23 @@ Rules cover SSH bursts, stale SSH evidence, textfile errors, read-only root, and
 ## Storage ownership
 
 Inspect the actual exporter directory and storage timer. Compare both embedded time values against time() in Prometheus. Do not use scrape time as proof of collection. If one combined file owns both ZFS and SMART, set ZFS_TIMESTAMP_SOURCE=combined in the private .env before upgrading. If a separate ZFS job owns pool data choose dedicated. Auto prefers the dedicated timestamp when present. A truly stale source must be repaired at the writer. The console suppresses storage values after 15 minutes. Dataset availability and raw pool free space can differ.
+
+## Optional inference collection
+
+Install only on the AI host after reviewing `monitoring/inference.py` and `monitoring/install_inference.sh`. The collector probes `/api/tags` and `/api/version` with a short timeout. It records HTTP reachability and model inventory separately. It does not run a generation benchmark and it does not treat HTTP success as accelerator health.
+
+    sudo bash monitoring/install_inference.sh
+    systemctl list-timers gamehendge-inference.timer
+
+Verify:
+
+    gamehendge_inference_up
+    gamehendge_inference_inventory_up
+    gamehendge_inference_models
+    gamehendge_inference_accelerator_health
+    time() - gamehendge_inference_collected_seconds
+
+`gamehendge_inference_accelerator_health` remains 0 until a separate approved probe establishes accelerator health. To retire the timer, run `sudo bash monitoring/install_inference.sh remove`.
 
 ## Further coverage
 

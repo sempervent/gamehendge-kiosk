@@ -1,4 +1,6 @@
+import os
 import time
+from pathlib import Path
 
 import ops
 import ops_forecast
@@ -76,6 +78,28 @@ def test_policy_rejects_contradictory_thresholds(tmp_path):
         pass
 
 
+def test_unreadable_policy_raises_clear_error(tmp_path):
+    path = tmp_path / "ops-policy.json"
+    path.write_text('{"retentionDays": 90}')
+    path.chmod(0)
+    try:
+        if os.access(path, os.R_OK):
+            return
+        try:
+            ops_policy.load(path)
+            assert False
+        except PermissionError as error:
+            assert "Cannot read operational policy" in str(error)
+    finally:
+        path.chmod(0o644)
+
+
+def test_manage_installs_readable_policy():
+    text = (Path(__file__).resolve().parent / "manage.sh").read_text()
+    assert "install -m 644 ops-policy.json" in text
+    assert "install -m 600 ops-policy.json" not in text
+
+
 def test_capacity_uses_percent_and_free_bytes():
     findings = ops_rules.evaluate(snapshot(), policy())
     volume = next(row for row in findings if row["ruleId"] == "GH.CAP.VOLUME")
@@ -121,8 +145,11 @@ def test_down_or_stale_storage_is_not_current_health():
     data = snapshot()
     data["targets"][2]["state"] = "down"
     findings = ops_rules.evaluate(data, policy())
-    assert not any(row["ruleId"] == "GH.CAP.VOLUME" for row in findings)
-    assert not any(row["ruleId"] == "GH.QNAP.COVERAGE" for row in findings)
+    volume = next(row for row in findings if row["ruleId"] == "GH.CAP.VOLUME")
+    coverage = next(row for row in findings if row["ruleId"] == "GH.QNAP.COVERAGE")
+    assert volume["outcome"] == "Stale"
+    assert coverage["outcome"] == "Stale"
+    assert "not treated as current capacity" in " ".join(volume["evidence"])
     assert any(row["ruleId"] == "GH.MON.TARGET" and row.get("host") == "nas-example" and row["state"] == "Active" for row in findings)
     stale = snapshot()
     stale["stores"][1]["at"] = 1
@@ -144,6 +171,12 @@ def test_capacity_hysteresis_holds_recovery():
             "queue": "Act now",
         }
     }
+    findings = ops_rules.evaluate(data, policy(), previous=previous)
+    volume = next(row for row in findings if row["ruleId"] == "GH.CAP.VOLUME")
+    assert volume["outcome"] == "Normal"
+    assert volume["recoveryEligible"] is True
+    previous["GH.CAP.VOLUME:volume:nas-example:data"]["severity"] = "P4"
+    previous["GH.CAP.VOLUME:volume:nas-example:data"]["queue"] = "Schedule maintenance"
     findings = ops_rules.evaluate(data, policy(), previous=previous)
     volume = next(row for row in findings if row["ruleId"] == "GH.CAP.VOLUME")
     assert volume["state"] == "Recovering"
@@ -511,7 +544,8 @@ def test_cifs_capacity_available_while_snmp_unavailable():
     data = snapshot()
     data["targets"][2]["state"] = "down"
     findings = ops_rules.evaluate(data, policy())
-    assert not any(row["ruleId"] == "GH.CAP.VOLUME" for row in findings)
+    volume = next(row for row in findings if row["ruleId"] == "GH.CAP.VOLUME")
+    assert volume["outcome"] == "Stale"
     mount = next(row for row in findings if row["ruleId"] == "GH.CAP.FS" and "/mnt/tela" in row["resourceId"])
     assert mount["outcome"] == "Violating"
     assert "does not establish remote RAID health" in " ".join(mount.get("limitations") or [])
@@ -580,6 +614,10 @@ def test_correct_runbook_selection():
     books = {book["id"]: book for book in ops_runbooks.load_library()}
     assert "GH.HOST.TEMP" in books["RB.COMPUTE.THERMAL"]["rules"]
     assert "GH.HOST.TEMP" not in books["RB.DISK.TEMP"]["rules"]
+    restore_missing = next(row for row in findings if row["ruleId"] == "GH.BKP.RESTORE.MISSING")
+    assert restore_missing["runbook"] == "RB.BACKUP.RESTORE.MISSING"
+    assert "GH.BKP.RESTORE.MISSING" in books["RB.BACKUP.RESTORE.MISSING"]["rules"]
+    assert "GH.BKP.RESTORE.MISSING" not in books["RB.BACKUP.RESTORE"]["rules"]
     crc = next(row for row in findings if row["ruleId"] == "GH.SMART.CRC" and row["outcome"] == "Violating")
     assert crc["runbook"] == "RB.SMART.CRC"
 
@@ -654,3 +692,198 @@ def test_every_evaluation_has_explicit_outcome():
         assert row["ruleId"]
         assert row["resourceId"]
         assert "None" not in row["resourceId"]
+        if row.get("actionable"):
+            assert row.get("why")
+            assert row["why"] != "This condition needs operator review."
+
+
+def test_capacity_severity_deescalates_without_losing_identity():
+    data = snapshot()
+    previous = {
+        "GH.CAP.VOLUME:volume:nas-example:data": {
+            "state": "Active",
+            "severity": "P2",
+            "queue": "Act now",
+        }
+    }
+    data["stores"][0]["fields"] = {
+        "size": 10 * 1024**4,
+        "free": int(0.14 * 10 * 1024**4),
+        "state": "WARNING",
+    }
+    findings = ops_rules.evaluate(data, policy(), previous=previous)
+    volume = next(row for row in findings if row["ruleId"] == "GH.CAP.VOLUME")
+    assert volume["severity"] == "P3"
+    assert volume["resourceId"] == "volume:nas-example:data"
+    assert "de-escalated" in " ".join(volume["evidence"]).lower()
+
+
+def test_resource_specific_hysteresis_override():
+    cfg = policy()
+    cfg["capacity"]["resources"] = {
+        "volume:nas-example:data": {"recoverBelow": 73}
+    }
+    data = snapshot()
+    data["stores"][0]["fields"] = {
+        "size": 10 * 1024**4,
+        "free": int(0.265 * 10 * 1024**4),
+        "state": "Ready",
+    }
+    previous = {
+        "GH.CAP.VOLUME:volume:nas-example:data": {
+            "state": "Active",
+            "severity": "P4",
+            "queue": "Schedule maintenance",
+        }
+    }
+    findings = ops_rules.evaluate(data, cfg, previous=previous)
+    volume = next(row for row in findings if row["ruleId"] == "GH.CAP.VOLUME")
+    assert volume["state"] == "Recovering"
+    assert volume["recoverBelow"] == 73
+
+
+def test_confirmed_shared_storage_consolidates_duplicate_capacity():
+    cfg = policy()
+    cfg["relationships"] = [
+        {
+            "kind": "mount-represents-volume",
+            "mount": "filesystem:monitor-example:/mnt/tela",
+            "volume": "volume:nas-example:data",
+            "confirmed": True,
+        }
+    ]
+    findings = ops_rules.evaluate(snapshot(), cfg)
+    volume = next(row for row in findings if row["ruleId"] == "GH.CAP.VOLUME")
+    mount = next(row for row in findings if row["resourceId"] == "filesystem:monitor-example:/mnt/tela")
+    warning = next(row for row in findings if row["ruleId"] == "GH.QNAP.STATE")
+    assert volume["outcome"] == "Violating"
+    assert "Supporting CIFS observation" in " ".join(volume["evidence"])
+    assert mount["outcome"] == "Not applicable"
+    assert warning["outcome"] == "Violating"
+    assert "cause is not independently confirmed" in " ".join(warning["evidence"])
+
+
+def test_unconfirmed_shared_storage_keeps_independent_findings():
+    findings = ops_rules.evaluate(snapshot(), policy())
+    volume = next(row for row in findings if row["ruleId"] == "GH.CAP.VOLUME")
+    mount = next(row for row in findings if row["resourceId"] == "filesystem:monitor-example:/mnt/tela")
+    assert volume["outcome"] == "Violating"
+    assert mount["outcome"] == "Violating"
+
+
+def test_stale_qnap_keeps_cifs_as_primary_when_relationship_confirmed():
+    cfg = policy()
+    cfg["relationships"] = [
+        {
+            "kind": "mount-represents-volume",
+            "mount": "filesystem:monitor-example:/mnt/tela",
+            "volume": "volume:nas-example:data",
+            "confirmed": True,
+        }
+    ]
+    data = snapshot()
+    data["targets"][2]["state"] = "down"
+    findings = ops_rules.evaluate(data, cfg)
+    volume = next(row for row in findings if row["ruleId"] == "GH.CAP.VOLUME")
+    mount = next(row for row in findings if row["resourceId"] == "filesystem:monitor-example:/mnt/tela")
+    assert volume["outcome"] == "Stale"
+    assert mount["outcome"] == "Violating"
+    assert "remains the capacity action" in " ".join(mount["evidence"])
+
+
+def test_thermal_throttle_uses_package_counter_semantics():
+    data = snapshot()
+    data["sensors"][0]["value"] = 91
+    findings = ops_rules.evaluate(data, policy())
+    temp = next(row for row in findings if row["ruleId"] == "GH.HOST.TEMP" and row["host"] == "monitor-example")
+    assert "package counter" in " ".join(temp["evidence"])
+    assert "duplicated per-core" in " ".join(temp["evidence"])
+
+
+def test_inference_coverage_does_not_claim_accelerator_health():
+    data = snapshot()
+    data["stats"]["ai-example"] = {
+        "inferenceUp": 1,
+        "inferenceInventory": 1,
+        "inferenceModels": 5,
+        "inferenceAccelerator": 0,
+        "inferenceAt": 1990,
+    }
+    findings = ops_rules.evaluate(data, policy())
+    coverage = next(row for row in findings if row["ruleId"] == "GH.AI.COVERAGE")
+    text = " ".join(coverage["evidence"] + coverage.get("limitations", []))
+    assert coverage["outcome"] == "Normal"
+    assert "5 models" in text
+    assert "Accelerator health is not established" in text
+    assert "successful inference" in text
+
+
+def test_partial_ssh_coverage_lists_uncovered_hosts():
+    data = snapshot()
+    data["stats"]["monitor-example"]["authAt"] = 1990
+    data["stats"]["monitor-example"]["authFails"] = 0
+    findings = ops_rules.evaluate(data, policy())
+    coverage = next(row for row in findings if row["ruleId"] == "GH.SEC.SSH.COVERAGE")
+    assert "storage-example" in " ".join(coverage["evidence"])
+    assert coverage["outcome"] == "Violating"
+
+
+def test_legacy_writer_retirement_requires_replacement_coverage():
+    data = snapshot()
+    data["stats"]["storage"] = {"kioskAt": 1940, "kioskSmartAt": 1930, "storageAt": 100}
+    findings = ops_rules.evaluate(data, policy())
+    writer = next(row for row in findings if row["ruleId"] == "GH.MON.WRITER")
+    assert "retirement review" in writer["title"]
+    data["stats"]["storage"] = {"kioskAt": 100, "kioskSmartAt": 1930, "storageAt": 100}
+    findings = ops_rules.evaluate(data, policy())
+    writer = next(row for row in findings if row["ruleId"] == "GH.MON.WRITER")
+    assert writer["severity"] == "P3"
+
+
+def test_manual_completion_does_not_hide_thermal_recurrence():
+    cfg = policy()
+    cfg["completions"] = {
+        "GH.HOST.TEMP.HIST:host:monitor-example": {
+            "status": "investigation-completed",
+            "note": "reviewed",
+        }
+    }
+    findings = ops_rules.evaluate(snapshot(), cfg)
+    hist = next(row for row in findings if row["ruleId"] == "GH.HOST.TEMP.HIST" and row["host"] == "monitor-example")
+    assert hist["outcome"] == "Violating"
+    assert "remain evaluated from telemetry" in " ".join(hist["evidence"])
+
+
+def test_reconciliation_evidence_on_resolution(tmp_path):
+    db = tmp_path / "incidents.sqlite"
+    hot = {
+        "ruleId": "GH.HOST.TEMP",
+        "resourceId": "host:bertha-example",
+        "title": "CPU temperature 91 C",
+        "severity": "P3",
+        "outcome": "Violating",
+        "persistRequired": False,
+        "evidence": ["CPU package 91 C"],
+        "recovery": "CPU temperature remains below 75 C.",
+    }
+    ops_incidents.reconcile([hot], 1000, db, lifecycle=_life())
+    normal = {**hot, "outcome": "Normal", "recoveryEligible": True, "evidence": ["CPU package 52 C"]}
+    ops_incidents.reconcile([normal], 1030, db, lifecycle=_life())
+    incidents, _ = ops_incidents.reconcile([normal], 1200, db, lifecycle=_life())
+    row = next(item for item in incidents if item["ruleId"] == "GH.HOST.TEMP")
+    assert row["state"] == "Resolved"
+    assert row["originalObservation"] == ["CPU package 91 C"]
+    assert row["latestObservation"] == ["CPU package 52 C"]
+    assert row["recoveryTimestamp"] == 1200
+    assert "75 C" in row["recoveryCriteria"]
+
+
+def test_http_500_monitoring_path_is_not_exporter_unavailable():
+    data = snapshot()
+    data["targets"][2].update(
+        {"state": "down", "seconds": 27, "samples": 0, "lastError": "server returned HTTP status 500"}
+    )
+    findings = ops_rules.evaluate(data, policy())
+    path = next(row for row in findings if row["ruleId"] == "GH.MON.TARGET" and row.get("host") == "nas-example")
+    assert "exporter-error" in " ".join(path["evidence"])
+    assert "exporter-unavailable" not in " ".join(path["evidence"])
