@@ -2274,7 +2274,26 @@ def evaluate(snapshot, policy, forecasts=None, previous=None):
     if enabled("GH.AI.COVERAGE") and ai:
         inference_up = _num((stats.get(ai) or {}).get("inferenceUp"))
         inference_at = _num((stats.get(ai) or {}).get("inferenceAt"))
+        inference_inventory = _num((stats.get(ai) or {}).get("inferenceInventory"))
+        inference_models = _num((stats.get(ai) or {}).get("inferenceModels"))
+        inference_accelerator = _num((stats.get(ai) or {}).get("inferenceAccelerator"))
         if inference_up == 1 and inference_at and now - inference_at <= freshness:
+            evidence = [
+                "Inference collector reports the HTTP service reachable.",
+                "This is coverage evidence, not a synthetic inference benchmark.",
+            ]
+            if inference_inventory == 1:
+                evidence.append(
+                    f"Model inventory is available ({int(inference_models or 0)} models)."
+                )
+            elif inference_inventory == 0:
+                evidence.append("HTTP service responded, but model inventory was not established.")
+            if inference_accelerator == 1:
+                evidence.append("Accelerator health metric is present.")
+            else:
+                evidence.append(
+                    "Accelerator health is not established by HTTP reachability alone."
+                )
             add(
                 evaluation(
                     ruleId="GH.AI.COVERAGE",
@@ -2283,12 +2302,12 @@ def evaluate(snapshot, policy, forecasts=None, previous=None):
                     outcome="Normal",
                     severity="Informational",
                     host=ai,
-                    evidence=[
-                        "Inference collector reports the service reachable.",
-                        "This is coverage evidence, not a synthetic inference benchmark.",
-                    ],
+                    evidence=evidence,
                     immediateRecovery=True,
                     persistRequired=False,
+                    limitations=[
+                        "HTTP reachability and model inventory do not prove accelerator health or successful inference."
+                    ],
                 )
             )
         else:

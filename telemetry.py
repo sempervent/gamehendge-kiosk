@@ -69,6 +69,9 @@ groups = {
         backupAt="min by(host)(gamehendge_backup_last_success_seconds" + node + ")",
         restoreAt="min by(host)(gamehendge_restore_last_verified_seconds" + node + ")",
         inferenceUp="max by(host)(gamehendge_inference_up" + node + ")",
+        inferenceInventory="max by(host)(gamehendge_inference_inventory_up" + node + ")",
+        inferenceModels="max by(host)(gamehendge_inference_models" + node + ")",
+        inferenceAccelerator="max by(host)(gamehendge_inference_accelerator_health" + node + ")",
         inferenceAt="max by(host)(gamehendge_inference_collected_seconds" + node + ")",
     ),
     "resilience": dict(
@@ -225,7 +228,7 @@ def assemble(results, now):
     return dict(
         stores=items,
         at=now,
-        release="0.6.2",
+        release="0.6.3",
         zfsSource=os.getenv("ZFS_TIMESTAMP_SOURCE", "auto"),
         roles=roles,
         targets=targets,

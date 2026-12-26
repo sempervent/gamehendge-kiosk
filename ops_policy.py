@@ -105,7 +105,13 @@ def load(path=None):
     candidate = path or os.getenv("OPS_POLICY") or str(BASE / "ops-policy.json")
     file = Path(candidate)
     if file.is_file():
-        policy = _merge(policy, json.loads(file.read_text()))
+        try:
+            payload = file.read_text()
+        except OSError as error:
+            raise PermissionError(
+                f"Cannot read operational policy {file}: {error}"
+            ) from error
+        policy = _merge(policy, json.loads(payload))
     completions_env = os.getenv("OPS_COMPLETIONS")
     if path is None or completions_env:
         completions = Path(

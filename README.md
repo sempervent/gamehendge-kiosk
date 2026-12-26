@@ -56,7 +56,7 @@ Storage freshness follows the producer of each record. Pool, dataset and member 
 
 For backend tests:
 
-    uv run --with-requirements requirements.txt --with pytest --with httpx python -m pytest test_console.py test_ops.py test_stores.py test_preflight.py
+    uv run --with-requirements requirements-dev.txt python -m pytest test_console.py test_ops.py test_stores.py test_preflight.py
 
 With the service running on loopback, install Playwright Chromium and run:
 
@@ -119,3 +119,7 @@ Incident recovery now requires fresh normal evidence. Coverage findings keep hos
 ## Release 0.6.2
 
 Capacity recovery is severity-aware. Confirmed shared-storage relationships keep one primary capacity action. Down QNAP scrapes emit stale evaluations instead of omitting findings. Restore-missing evidence uses a distinct runbook. Operations shows a reconciliation summary. See [operational intelligence](docs/intelligence.md).
+
+## Release 0.6.3
+
+The native service can read private operational policy under DynamicUser. SSH collector installation accepts the Node Exporter default textfile directory. Inference coverage distinguishes HTTP reachability, model inventory and accelerator health. Backend tests install PyYAML from `requirements-dev.txt`. See [operations](docs/operations.md).

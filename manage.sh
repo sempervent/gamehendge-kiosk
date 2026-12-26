@@ -25,7 +25,7 @@ copy_release(){
   install -m 644 local.py telemetry.py stores.py qnap.py server.py ops.py ops_eval.py ops_policy.py ops_resources.py ops_rules.py ops_incidents.py ops_forecast.py ops_runbooks.py ops-policy.example.json inventory.yaml compose.yaml .dockerignore requirements.txt Dockerfile "$root/" &&
   install -m 644 runbooks/*.json "$root/runbooks/" &&
   install -m 600 .env "$root/.env" &&
-  if [[ -f ops-policy.json ]]; then install -m 600 ops-policy.json "$root/ops-policy.json"; fi &&
+  if [[ -f ops-policy.json ]]; then install -m 644 ops-policy.json "$root/ops-policy.json"; fi &&
   install -m 644 dist/assets/* "$root/dist/assets/" &&
   install -m 644 dist/index.html "$root/dist/"
 }
@@ -111,7 +111,7 @@ check_new(){
   curl -fsS --max-time 20 "$url/api/status" | python3 -c '
 import json,sys
 d=json.load(sys.stdin)
-if not d.get("roles") or d.get("release") != "0.6.2":
+if not d.get("roles") or d.get("release") != "0.6.3":
     sys.exit("Expected configured runtime roles and current backend.")
 print("Configured runtime verified.")
 '
@@ -165,7 +165,7 @@ stage|docker)
   install -m 644 local.py telemetry.py stores.py qnap.py server.py ops.py ops_eval.py ops_policy.py ops_resources.py ops_rules.py ops_incidents.py ops_forecast.py ops_runbooks.py ops-policy.example.json inventory.yaml compose.yaml .dockerignore requirements.txt Dockerfile "$root/"
   install -m 644 runbooks/*.json "$root/runbooks/"
   install -m 600 .env "$root/.env"
-  if [[ -f ops-policy.json ]]; then install -m 600 ops-policy.json "$root/ops-policy.json"; fi
+  if [[ -f ops-policy.json ]]; then install -m 644 ops-policy.json "$root/ops-policy.json"; fi
   install -m 644 dist/index.html "$root/dist/"
   install -m 644 dist/assets/* "$root/dist/assets/"
   install -m 600 "$launch" "$root/autostart.bak"

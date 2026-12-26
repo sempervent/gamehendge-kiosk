@@ -1,4 +1,6 @@
+import os
 import time
+from pathlib import Path
 
 import ops
 import ops_forecast
@@ -74,6 +76,28 @@ def test_policy_rejects_contradictory_thresholds(tmp_path):
         assert False
     except ValueError:
         pass
+
+
+def test_unreadable_policy_raises_clear_error(tmp_path):
+    path = tmp_path / "ops-policy.json"
+    path.write_text('{"retentionDays": 90}')
+    path.chmod(0)
+    try:
+        if os.access(path, os.R_OK):
+            return
+        try:
+            ops_policy.load(path)
+            assert False
+        except PermissionError as error:
+            assert "Cannot read operational policy" in str(error)
+    finally:
+        path.chmod(0o644)
+
+
+def test_manage_installs_readable_policy():
+    text = (Path(__file__).resolve().parent / "manage.sh").read_text()
+    assert "install -m 644 ops-policy.json" in text
+    assert "install -m 600 ops-policy.json" not in text
 
 
 def test_capacity_uses_percent_and_free_bytes():
@@ -774,6 +798,24 @@ def test_thermal_throttle_uses_package_counter_semantics():
     temp = next(row for row in findings if row["ruleId"] == "GH.HOST.TEMP" and row["host"] == "monitor-example")
     assert "package counter" in " ".join(temp["evidence"])
     assert "duplicated per-core" in " ".join(temp["evidence"])
+
+
+def test_inference_coverage_does_not_claim_accelerator_health():
+    data = snapshot()
+    data["stats"]["ai-example"] = {
+        "inferenceUp": 1,
+        "inferenceInventory": 1,
+        "inferenceModels": 5,
+        "inferenceAccelerator": 0,
+        "inferenceAt": 1990,
+    }
+    findings = ops_rules.evaluate(data, policy())
+    coverage = next(row for row in findings if row["ruleId"] == "GH.AI.COVERAGE")
+    text = " ".join(coverage["evidence"] + coverage.get("limitations", []))
+    assert coverage["outcome"] == "Normal"
+    assert "5 models" in text
+    assert "Accelerator health is not established" in text
+    assert "successful inference" in text
 
 
 def test_partial_ssh_coverage_lists_uncovered_hosts():

@@ -25,23 +25,31 @@ def collect(base, timeout=DEFAULT_TIMEOUT):
     base = base.rstrip("/")
     metrics = {
         "gamehendge_inference_up": 0,
+        "gamehendge_inference_inventory_up": 0,
         "gamehendge_inference_models": 0,
+        "gamehendge_inference_accelerator_health": 0,
         "gamehendge_inference_probe_seconds": 0,
     }
     try:
         status, body = fetch(base + "/api/tags", timeout)
-        metrics["gamehendge_inference_up"] = 1 if status == 200 else 0
-        payload = json.loads(body.decode() or "{}")
-        models = payload.get("models") or payload.get("data") or []
-        metrics["gamehendge_inference_models"] = len(models)
+        if status == 200:
+            metrics["gamehendge_inference_up"] = 1
+            payload = json.loads(body.decode() or "{}")
+            models = payload.get("models") or payload.get("data") or []
+            if isinstance(models, list):
+                metrics["gamehendge_inference_inventory_up"] = 1
+                metrics["gamehendge_inference_models"] = len(models)
     except (URLError, TimeoutError, ValueError, json.JSONDecodeError, OSError):
-        metrics["gamehendge_inference_up"] = 0
+        pass
     try:
         status, _ = fetch(base + "/api/version", timeout)
         if status == 200:
             metrics["gamehendge_inference_up"] = 1
     except (URLError, TimeoutError, OSError):
         pass
+    # HTTP reachability and model inventory do not establish accelerator health
+    # or successful inference. Those require a separate approved probe.
+    metrics["gamehendge_inference_accelerator_health"] = 0
     metrics["gamehendge_inference_probe_seconds"] = round(time.time() - started, 3)
     metrics["gamehendge_inference_collected_seconds"] = time.time()
     return metrics
@@ -49,13 +57,26 @@ def collect(base, timeout=DEFAULT_TIMEOUT):
 
 def publish(directory, metrics):
     directory = Path(directory)
-    directory.mkdir(parents=True, exist_ok=True)
+    status = directory.stat()
+    if (
+        not directory.is_absolute()
+        or directory.is_symlink()
+        or not directory.is_dir()
+        or status.st_mode & 2
+    ):
+        raise SystemExit("Use an absolute, non-world-writable textfile directory.")
     fd, tmp = tempfile.mkstemp(prefix="inference.", dir=directory)
     try:
         with os.fdopen(fd, "w") as handle:
-            handle.write("# Optional inference coverage. Absence is not a healthy service.\n")
+            handle.write(
+                "# Optional inference coverage. Absence is not a healthy service.\n"
+            )
+            handle.write(
+                "# HTTP reachability is not accelerator health or a completed inference.\n"
+            )
             for key, value in metrics.items():
                 handle.write(f"{key} {value}\n")
+        os.chmod(tmp, 0o644)
         os.replace(tmp, directory / "gamehendge_inference.prom")
     finally:
         if os.path.exists(tmp):
