@@ -312,6 +312,78 @@ def test_butter_receipt_fixture_is_labeled_synthetic(tmp_path):
     assert any(row.get("field") == "serial" for row in loaded["unsupported"])
 
 
+def _butter_observation(**overrides):
+    payload = {
+        "schema_version": "butter.observation.v1",
+        "receipt_schema": "butter.receipt.v1",
+        "capability_id": "host.inventory",
+        "capability_version": "1.0.0",
+        "stable_host_identity": {
+            "hostname": "olesteamy",
+            "machine_id": None,
+            "status": "unresolved",
+        },
+        "execution_host": "errand-wolfe",
+        "observed_host": "olesteamy",
+        "utc_observation_timestamp": "2026-12-27T16:00:00Z",
+        "verification_status": "passed",
+        "data_provenance": {
+            "mode": "verified-remote-receipt",
+            "source_task_id": "fixture-task",
+            "transport": "openssh",
+        },
+        "unsupported_observations": ["serial"],
+        "conflicting_evidence": [],
+        "observation_freshness": {"age_s": 1.0, "max_age_s": 60},
+        "authorization_outcome": {"allowed": True, "reason": "authorized R1 remote observation"},
+        "fixture": True,
+    }
+    payload.update(overrides)
+    return payload
+
+
+def test_butter_observation_adapter_accepts_verified_fixture():
+    loaded = ops_inventory.load_payload(
+        {"schema": "butter.observation.v1", "fixture": True, "observations": [_butter_observation()]}
+    )
+    assert loaded["fixture"] is True
+    assert "Not live" in loaded["note"]
+    assert len(loaded["receipts"]) == 1
+    receipt = loaded["receipts"][0]
+    assert receipt["capability"] == "host.inventory"
+    assert receipt["verificationStatus"] == "passed"
+    assert receipt["hostId"] == "olesteamy"
+    assert "serial" in receipt["unsupportedFields"]
+    assert "stable_host_identity" in receipt["unsupportedFields"]
+    assert receipt["provenance"]["executionHost"] == "errand-wolfe"
+
+
+def test_butter_observation_adapter_rejects_unverified_unauthorized_and_stale():
+    unverified = ops_inventory.load_payload(_butter_observation(verification_status="failed"))
+    unauthorized = ops_inventory.load_payload(
+        _butter_observation(authorization_outcome={"allowed": False, "reason": "denied"})
+    )
+    stale = ops_inventory.load_payload(
+        _butter_observation(observation_freshness={"age_s": 120, "max_age_s": 60})
+    )
+    malformed = ops_inventory.load_payload({"schema_version": "butter.observation.v0"})
+    for loaded in (unverified, unauthorized, stale, malformed):
+        assert loaded["receipts"] == []
+        assert loaded["unsupported"]
+
+
+def test_gatus_proposed_fixture_is_not_commissioned():
+    loaded = ops_gatus.validate(ops_gatus.proposed_fixture(now=1))
+    assert loaded["fixture"] is True
+    assert loaded["commissioned"] is False
+    assert {row["check"] for row in loaded["observations"]} >= {
+        "connectivity",
+        "prometheus-ready",
+        "console-api",
+        "dns-resolution",
+    }
+
+
 def test_gatus_fixture_is_not_commissioned(tmp_path):
     path = tmp_path / "gatus.json"
     path.write_text(
