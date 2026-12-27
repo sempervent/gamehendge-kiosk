@@ -9,6 +9,40 @@ from pathlib import Path
 SCHEMA = "gamehendge.gatus.v1"
 
 
+PROPOSED_CHECKS = (
+    {"resourceId": "host:bertha", "host": "bertha", "check": "connectivity"},
+    {"resourceId": "service:prometheus", "host": "bertha", "check": "prometheus-ready"},
+    {"resourceId": "service:gamehendge-console", "host": "olesteamy", "check": "console-api"},
+    {"resourceId": "service:pihole-dns", "host": "pi-hole", "check": "dns-resolution"},
+    {"resourceId": "service:home-assistant", "host": "multibeast", "check": "http-availability"},
+    {"resourceId": "host:tela", "host": "tela", "check": "reachability"},
+    {"resourceId": "host:mcgrupp", "host": "mcgrupp", "check": "reachability"},
+    {"resourceId": "network:gateway", "host": "gateway", "check": "connectivity"},
+)
+
+
+def proposed_fixture(now=None):
+    stamp = now
+    return {
+        "schema": SCHEMA,
+        "commissioned": False,
+        "source": "fixture",
+        "fixture": True,
+        "observations": [
+            {
+                **row,
+                "status": "unknown",
+                "observedAt": stamp,
+                "provenance": "synthetic-gatus-fixture",
+                "fixture": True,
+                "note": "Endpoint availability is not application correctness.",
+            }
+            for row in PROPOSED_CHECKS
+        ],
+        "note": "Synthetic Gatus fixture. Not live independent monitoring.",
+    }
+
+
 def empty(note=None):
     return {
         "schema": SCHEMA,
@@ -45,6 +79,8 @@ def validate(payload):
                 "observedAt": row.get("observedAt"),
                 "provenance": row.get("provenance") or "gatus",
                 "fixture": bool(payload.get("fixture") or row.get("fixture")),
+                "note": row.get("note")
+                or "Endpoint availability is not application correctness.",
             }
         )
     return {
