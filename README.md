@@ -123,3 +123,11 @@ Capacity recovery is severity-aware. Confirmed shared-storage relationships keep
 ## Release 0.6.3
 
 The native service can read private operational policy under DynamicUser. SSH collector installation accepts the Node Exporter default textfile directory. Inference coverage distinguishes HTTP reachability, model inventory and accelerator health. Backend tests install PyYAML from `requirements-dev.txt`. See [operations](docs/operations.md).
+
+## Release 0.6.4
+
+Thermal findings include optional package throttle duration and window percentage. Invalid temperatures stay excluded. Unmeasured accelerator health stays unknown. See [operations](docs/operations.md).
+
+## Release 0.6.5
+
+Dashboard timestamps use America/New_York. Clock offset, timezone inventory and Prometheus outages are evaluated without treating missing measurements as recovery. Private policy is loaded through systemd credentials. See [operations](docs/operations.md).

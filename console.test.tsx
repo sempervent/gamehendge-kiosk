@@ -312,3 +312,20 @@ it('shows operations queue, evidence and unknown coverage',async()=>{
  expect(div.textContent).toContain('Utilization falls below 72%')
  await act(async()=>root.unmount())
 })
+
+it('renders Eastern timestamps independently of the browser timezone',async()=>{
+ const {formatEastern,formatEasternClock,DISPLAY_TIMEZONE}=await import('./timefmt')
+ expect(DISPLAY_TIMEZONE).toBe('America/New_York')
+ const previous=process.env.TZ
+ process.env.TZ='Pacific/Honolulu'
+ expect(formatEastern(1768496400)).toBe('2026-01-15 12:00:00 UTC-05:00')
+ expect(formatEastern(1784131200)).toBe('2026-07-15 12:00:00 UTC-04:00')
+ expect(formatEastern(1772953200)).toBe('2026-03-08 03:00:00 UTC-04:00')
+ expect(formatEastern(1793511000)).toBe('2026-11-01 01:30:00 UTC-04:00')
+ expect(formatEastern(1793514600)).toBe('2026-11-01 01:30:00 UTC-05:00')
+ expect(formatEasternClock(1768496400)).toBe('12:00:00 UTC-05:00')
+ process.env.TZ='UTC'
+ expect(formatEastern(1768496400)).toBe('2026-01-15 12:00:00 UTC-05:00')
+ expect(formatEastern(1768496400)).toBe(formatEastern(1768496400,'America/New_York'))
+ process.env.TZ=previous
+})

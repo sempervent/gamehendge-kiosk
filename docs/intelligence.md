@@ -1,6 +1,6 @@
 # Operational intelligence
 
-Release 0.6.3 keeps operational findings tied to live telemetry. The console still reads Prometheus. It interprets those measurements as explicit rule evaluations, persistent incidents, evidence and recommended operator actions.
+Release 0.6.5 keeps operational findings tied to live telemetry. Dashboard timestamps use America/New_York while stored incident times remain UTC. Clock offset, timezone inventory and monitoring-path outages are evaluated separately from host failure. Thermal incidents include package throttle duration when that optional collector is present. Duration is not treated as lost throughput. The console still reads Prometheus. It interprets those measurements as explicit rule evaluations, persistent incidents, evidence and recommended operator actions.
 
 The engine does not execute remediation. It does not call an external model. Missing telemetry stays unknown.
 
@@ -130,7 +130,8 @@ Back up `/var/lib/gamehendge-console/incidents.sqlite` or the Compose volume bef
 ## Known limitations
 
 - No Prometheus recording or alerting rules are required. Live Prometheus currently has none loaded.
-- Acknowledgement, maintenance windows and notifications are not implemented.
+- Acknowledgement and notifications are not implemented. A maintenance window is evaluated only when private policy supplies both start and end.
+- Timezone inventory requires the optional timezone collector. Missing timezone metrics remain unverified.
 - Container restart counts are not assumed from cAdvisor.
 - DNS, backup, restore and SSH evidence rules activate only when those measurements exist. Missing evidence is a coverage finding.
 - Inference service metrics are not collected.

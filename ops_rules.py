@@ -276,7 +276,20 @@ def evaluate(snapshot, policy, forecasts=None, previous=None):
                     row["freshness"] = "fresh"
             findings.append(row)
 
-    if snapshot.get("errors"):
+    errors = list(snapshot.get("errors") or [])
+    targets_missing = bool(snapshot.get("targets")) and all(
+        (target.get("state") == "missing") for target in snapshot.get("targets") or []
+    )
+    prometheus_unavailable = "targets" in errors or (targets_missing and bool(errors))
+    window = policy.get("maintenanceWindow") or {}
+    window_start = _num(window.get("start"))
+    window_end = _num(window.get("end"))
+    planned_maintenance = (
+        window_start is not None
+        and window_end is not None
+        and window_start <= now <= window_end
+    )
+    if errors:
         if enabled("GH.MON.QUERY"):
             add(
                 evaluation(
@@ -287,7 +300,7 @@ def evaluate(snapshot, policy, forecasts=None, previous=None):
                     severity="P2",
                     confidence="Confirmed",
                     outcome="Violating",
-                    evidence=[f"Failed query groups: {', '.join(snapshot['errors'])}"],
+                    evidence=[f"Failed query groups: {', '.join(errors)}"],
                     actions=["Inspect Prometheus availability and console logs."],
                     recovery="All console query groups succeed.",
                     runbook="RB.MONITOR.TARGET",
@@ -297,6 +310,49 @@ def evaluate(snapshot, policy, forecasts=None, previous=None):
                     evaluatedAt=now,
                     freshness="fresh",
                     why="Without query results the console cannot confirm current health.",
+                )
+            )
+        if prometheus_unavailable and enabled("GH.MON.PROM"):
+            add(
+                evaluation(
+                    ruleId="GH.MON.PROM",
+                    resourceId="collector:console:prometheus",
+                    title="Monitoring unavailable",
+                    category="monitoring",
+                    severity="P2",
+                    outcome="Violating",
+                    evidence=[
+                        "Prometheus query path is unavailable.",
+                        "Monitoring unavailability is not proof that monitored infrastructure failed.",
+                        "Existing incidents remain unresolved while measurements are missing.",
+                    ],
+                    actions=["Restore the monitoring path before judging host or storage health."],
+                    recovery="Prometheus queries succeed and current measurements return.",
+                    runbook="RB.MONITOR.PROM",
+                    queue="Act now",
+                    persistRequired=False,
+                    immediateRecovery=True,
+                    why="The console cannot observe current infrastructure while monitoring is unavailable.",
+                )
+            )
+        if planned_maintenance and enabled("GH.MON.MAINT"):
+            add(
+                evaluation(
+                    ruleId="GH.MON.MAINT",
+                    resourceId="maintenance:monitoring",
+                    title="Planned monitoring maintenance",
+                    category="maintenance",
+                    severity="P4",
+                    outcome="Violating",
+                    evidence=[
+                        "Operator maintenance window is active.",
+                        "Historical measurements remain historical.",
+                        "Current measurements are unavailable until monitoring recovers.",
+                    ],
+                    recovery="Maintenance window ends and fresh measurements return.",
+                    runbook="RB.MONITOR.PROM",
+                    queue="Schedule maintenance",
+                    persistRequired=False,
                 )
             )
     elif enabled("GH.MON.QUERY"):
@@ -339,6 +395,8 @@ def evaluate(snapshot, policy, forecasts=None, previous=None):
                         persistRequired=False,
                     )
                 )
+            continue
+        if prometheus_unavailable:
             continue
         if not enabled("GH.MON.TARGET"):
             continue
@@ -484,6 +542,10 @@ def evaluate(snapshot, policy, forecasts=None, previous=None):
         ram_used = _num(values.get("ram"))
         iowait = _num(values.get("iowait"))
         throttle = _num(values.get("throttle1h"))
+        throttle_seconds = _num(values.get("throttleSeconds1h"))
+        throttle_max = _num(values.get("throttleMaxSeconds"))
+        throttle_duration_at = _num(values.get("throttleDurationAt"))
+        freq = _num(values.get("freq"))
         fan = _num(values.get("fan"))
         sensors = _host_sensors(snapshot, host)
         cpu_sensor, cpu_sensors = _cpu_temperature(sensors)
@@ -628,9 +690,28 @@ def evaluate(snapshot, policy, forecasts=None, previous=None):
                         persistRequired=False,
                     )
                 )
+        time_policy = policy.get("time") or {}
+        future_skew = float(time_policy.get("futureSkewSeconds") or 30)
         if enabled("GH.HOST.CLOCK"):
             clock = values.get("clock")
-            if clock == 0:
+            if clock is None:
+                add(
+                    evaluation(
+                        ruleId="GH.HOST.CLOCK",
+                        resourceId=f"host:{host}",
+                        title=f"{host} clock synchronization telemetry missing",
+                        category="coverage",
+                        severity="P4",
+                        outcome="Indeterminate",
+                        host=host,
+                        evidence=["node_timex_sync_status is missing. Missing time telemetry is not a synchronized clock."],
+                        actions=["Restore Node Exporter timex metrics."],
+                        runbook="RB.HOST.CLOCK",
+                        recovery="Clock synchronization telemetry returns.",
+                        queue="Improve monitoring",
+                    )
+                )
+            elif clock == 0:
                 add(
                     evaluation(
                         ruleId="GH.HOST.CLOCK",
@@ -659,6 +740,184 @@ def evaluate(snapshot, policy, forecasts=None, previous=None):
                         evidence=["node_timex_sync_status is 1"],
                         immediateRecovery=True,
                         persistRequired=False,
+                    )
+                )
+        if enabled("GH.HOST.CLOCK.OFFSET"):
+            offset = _num(values.get("clockOffset"))
+            acceptable = float(time_policy.get("offsetAcceptableSeconds") or 0.1)
+            significant = float(time_policy.get("offsetSignificantSeconds") or 1.0)
+            urgent = float(time_policy.get("offsetUrgentSeconds") or 5.0)
+            persist = policy.get("lifecycle", {}).get("clockPersistSeconds", 120)
+            recover = policy.get("lifecycle", {}).get("clockRecoverSeconds", 180)
+            if offset is None:
+                add(
+                    evaluation(
+                        ruleId="GH.HOST.CLOCK.OFFSET",
+                        resourceId=f"host:{host}",
+                        title=f"{host} clock offset telemetry missing",
+                        category="coverage",
+                        severity="P4",
+                        outcome="Indeterminate",
+                        host=host,
+                        evidence=["node_timex_offset_seconds is missing."],
+                        runbook="RB.HOST.CLOCK",
+                        queue="Improve monitoring",
+                        recovery="Clock offset telemetry returns.",
+                    )
+                )
+            elif offset > acceptable:
+                severity = "P2" if offset > urgent else "P3" if offset > significant else "P4"
+                add(
+                    evaluation(
+                        ruleId="GH.HOST.CLOCK.OFFSET",
+                        resourceId=f"host:{host}",
+                        title=f"{host} clock offset {offset:.3f}s",
+                        category="security",
+                        severity=severity,
+                        outcome="Violating",
+                        host=host,
+                        evidence=[
+                            f"Absolute kernel clock offset {offset:.6f}s",
+                            "A timezone difference is not clock drift.",
+                            "One sample is not treated as a sustained clock problem.",
+                        ],
+                        actions=["Inspect the host time source and offset before correcting the clock."],
+                        runbook="RB.HOST.CLOCK",
+                        recovery=f"Clock offset remains at or below {acceptable:.3f}s.",
+                        persistRequired=True,
+                        persistSeconds=persist,
+                        recoverSeconds=recover,
+                        queue="Investigate" if offset > significant else "Improve monitoring",
+                        measurements={"clockOffset": offset},
+                        thresholds={
+                            "acceptable": acceptable,
+                            "significant": significant,
+                            "urgent": urgent,
+                        },
+                    )
+                )
+            else:
+                add(
+                    evaluation(
+                        ruleId="GH.HOST.CLOCK.OFFSET",
+                        resourceId=f"host:{host}",
+                        title=f"{host} clock offset acceptable",
+                        outcome="Normal",
+                        severity="Informational",
+                        host=host,
+                        evidence=[f"Absolute kernel clock offset {offset:.6f}s"],
+                        persistRequired=True,
+                        recoverSeconds=recover,
+                    )
+                )
+        node_time = _num(values.get("nodeTime"))
+        stamp = _num((target or {}).get("stamp"))
+        skew_limit = float(time_policy.get("skewSeconds") or 5)
+        if enabled("GH.HOST.CLOCK.SKEW") and node_time is not None and stamp is not None:
+            skew = abs(node_time - stamp)
+            if skew > skew_limit:
+                add(
+                    evaluation(
+                        ruleId="GH.HOST.CLOCK.SKEW",
+                        resourceId=f"host:{host}",
+                        title=f"{host} clock disagrees with scrape time",
+                        category="security",
+                        severity="P3",
+                        outcome="Violating",
+                        host=host,
+                        evidence=[
+                            f"Host clock differs from Prometheus scrape time by {skew:.1f}s",
+                            "This comparison uses UTC sample time, not local timezone.",
+                            "A clock discontinuity can invalidate historical analysis until timestamps agree again.",
+                        ],
+                        runbook="RB.HOST.CLOCK",
+                        recovery=f"Host clock and scrape timestamps agree within {skew_limit:.0f} seconds.",
+                        persistRequired=True,
+                        persistSeconds=policy.get("lifecycle", {}).get("clockPersistSeconds", 120),
+                        queue="Investigate",
+                    )
+                )
+        timezone_match = values.get("timezoneMatch")
+        timezone_at = _num(values.get("timezoneAt"))
+        if enabled("GH.HOST.TIMEZONE"):
+            if timezone_match is None or timezone_at is None or now - timezone_at > freshness:
+                add(
+                    evaluation(
+                        ruleId="GH.HOST.TIMEZONE",
+                        resourceId=f"host:{host}",
+                        title=f"{host} timezone unverified",
+                        category="coverage",
+                        severity="P4",
+                        outcome="Violating",
+                        host=host,
+                        evidence=[
+                            "Timezone inventory is not currently collected.",
+                            "A UTC system clock can still be synchronized.",
+                            "Timezone unverified is not clock drift.",
+                        ],
+                        runbook="RB.HOST.TIMEZONE",
+                        queue="Improve monitoring",
+                        recovery="Fresh timezone inventory reports America/New_York.",
+                    )
+                )
+            elif float(timezone_match) == 1:
+                add(
+                    evaluation(
+                        ruleId="GH.HOST.TIMEZONE",
+                        resourceId=f"host:{host}",
+                        title=f"{host} timezone matches America/New_York",
+                        outcome="Normal",
+                        severity="Informational",
+                        host=host,
+                        evidence=["Timezone policy match is 1."],
+                        immediateRecovery=True,
+                        persistRequired=False,
+                    )
+                )
+            else:
+                add(
+                    evaluation(
+                        ruleId="GH.HOST.TIMEZONE",
+                        resourceId=f"host:{host}",
+                        title=f"{host} timezone inconsistent with America/New_York",
+                        category="maintenance",
+                        severity="P4",
+                        outcome="Violating",
+                        host=host,
+                        evidence=[
+                            "Timezone policy match is 0.",
+                            "Timezone inconsistency is not clock drift.",
+                        ],
+                        actions=["Set the system timezone to America/New_York using the platform mechanism."],
+                        runbook="RB.HOST.TIMEZONE",
+                        recovery="Timezone inventory reports America/New_York.",
+                        queue="Schedule maintenance",
+                    )
+                )
+        for stamp_key, label in (
+            ("authAt", "SSH collector"),
+            ("backupAt", "backup"),
+            ("restoreAt", "restore"),
+            ("inferenceAt", "inference"),
+        ):
+            stamp_value = _num(values.get(stamp_key))
+            if stamp_value is not None and stamp_value - now > future_skew and enabled("GH.MON.FUTURE"):
+                add(
+                    evaluation(
+                        ruleId="GH.MON.FUTURE",
+                        resourceId=f"collector:{host}:{stamp_key}",
+                        title=f"{host} {label} timestamp is in the future",
+                        category="monitoring",
+                        severity="P3",
+                        outcome="Violating",
+                        host=host,
+                        evidence=[
+                            f"{label} timestamp {stamp_value}",
+                            "Future-dated collector evidence is not treated as fresh success.",
+                        ],
+                        runbook="RB.HOST.CLOCK",
+                        recovery="Collector timestamps return to the observation window.",
+                        queue="Investigate",
                     )
                 )
         if enabled("GH.MON.TEXTFILE"):
@@ -768,10 +1027,34 @@ def evaluate(snapshot, policy, forecasts=None, previous=None):
                     evidence.append(
                         "Throttle increase uses the package counter, not duplicated per-core copies."
                     )
+                if (
+                    throttle_seconds is not None
+                    and throttle_duration_at
+                    and now - throttle_duration_at <= freshness
+                ):
+                    percent = 100.0 * throttle_seconds / 3600.0
+                    evidence.append(
+                        f"Package throttle duration 1h {throttle_seconds:.1f}s ({percent:.2f}% of the observation window)"
+                    )
+                    evidence.append(
+                        "Throttle duration is time spent throttled, not lost computational throughput."
+                    )
+                    if throttle_max is not None:
+                        evidence.append(
+                            f"Longest recorded package throttle event {throttle_max:.3f}s"
+                        )
+                else:
+                    evidence.append(
+                        "Package throttle duration is not currently collected."
+                    )
+                if freq is not None:
+                    evidence.append(f"Average CPU frequency {freq / 1e6:.0f} MHz")
                 if fan is not None:
                     evidence.append(f"Fan RPM {fan:.0f}")
                 else:
-                    evidence.append("Fan RPM is not reported for this host.")
+                    evidence.append(
+                        "Fan RPM is not reported for this host. Absent fan telemetry is not proof of fan failure."
+                    )
                 if hist:
                     evidence.append(
                         f"6h peak {hist.get('peak', temp):.1f} C, {hist.get('minutesAbove', 0):.0f} min >= {thermal_warn} C, {hist.get('excursions', 0)} excursions"
@@ -785,6 +1068,13 @@ def evaluate(snapshot, policy, forecasts=None, previous=None):
                     "load": load,
                     "iowait": iowait,
                     "throttle1h": throttle,
+                    "throttleSeconds1h": throttle_seconds,
+                    "throttlePercent1h": (
+                        100.0 * throttle_seconds / 3600.0
+                        if throttle_seconds is not None
+                        else None
+                    ),
+                    "freq": freq,
                 }
                 if temp >= thermal_warn:
                     add(
@@ -1179,8 +1469,9 @@ def evaluate(snapshot, policy, forecasts=None, previous=None):
             stamp = _num(row.get("at"))
             source = row.get("source")
             limit = policy["freshness"]["collectorSeconds"]
+            future_skew = float((policy.get("time") or {}).get("futureSkewSeconds") or 30)
             if enabled("GH.MON.COLLECTOR"):
-                if stamp is None or now - stamp > limit or now < stamp - 30:
+                if stamp is None or now - stamp > limit or now < stamp - future_skew:
                     add(
                         evaluation(
                             ruleId="GH.MON.COLLECTOR",
@@ -1193,7 +1484,9 @@ def evaluate(snapshot, policy, forecasts=None, previous=None):
                             evidence=[
                                 "Exporter scrape is up",
                                 f"Collector timestamp {stamp}",
-                                "Stale collector data is not a hardware failure.",
+                                "Collector timestamp is in the future."
+                                if stamp is not None and stamp - now > future_skew
+                                else "Stale collector data is not a hardware failure.",
                             ],
                             actions=["Repair the collector timer or service."],
                             runbook="RB.STORAGE.COLLECTOR",
@@ -2289,10 +2582,10 @@ def evaluate(snapshot, policy, forecasts=None, previous=None):
             elif inference_inventory == 0:
                 evidence.append("HTTP service responded, but model inventory was not established.")
             if inference_accelerator == 1:
-                evidence.append("Accelerator health metric is present.")
+                evidence.append("Accelerator health probe is established.")
             else:
                 evidence.append(
-                    "Accelerator health is not established by HTTP reachability alone."
+                    "Accelerator health remains unknown. HTTP reachability is not accelerator failure."
                 )
             add(
                 evaluation(

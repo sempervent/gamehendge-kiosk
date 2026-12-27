@@ -41,7 +41,19 @@ DEFAULTS = {
         "recoverSeconds": 90,
         "thermalPersistSeconds": 120,
         "thermalRecoverSeconds": 180,
+        "clockPersistSeconds": 120,
+        "clockRecoverSeconds": 180,
     },
+    "time": {
+        "displayTimezone": "America/New_York",
+        "offsetAcceptableSeconds": 0.1,
+        "offsetInvestigateSeconds": 0.1,
+        "offsetSignificantSeconds": 1.0,
+        "offsetUrgentSeconds": 5.0,
+        "futureSkewSeconds": 30,
+        "skewSeconds": 5,
+    },
+    "maintenanceWindow": {},
     "expectedOffline": [],
     "criticality": {},
     "disabledRules": [],
@@ -97,12 +109,27 @@ def validate(policy):
         raise ValueError("relationships must be a list")
     if not isinstance(policy.get("completions") or {}, dict):
         raise ValueError("completions must be an object")
+    time_policy = policy.get("time") or {}
+    if not isinstance(time_policy, dict):
+        raise ValueError("time policy must be an object")
+    if time_policy.get("displayTimezone") not in (None, "America/New_York"):
+        raise ValueError("displayTimezone must be America/New_York")
+    window = policy.get("maintenanceWindow") or {}
+    if not isinstance(window, dict):
+        raise ValueError("maintenanceWindow must be an object")
     return policy
 
 
 def load(path=None):
     policy = deepcopy(DEFAULTS)
-    candidate = path or os.getenv("OPS_POLICY") or str(BASE / "ops-policy.json")
+    candidate = path or os.getenv("OPS_POLICY")
+    if not candidate:
+        credentials = os.getenv("CREDENTIALS_DIRECTORY")
+        cred_file = Path(credentials) / "ops-policy.json" if credentials else None
+        if cred_file and cred_file.is_file():
+            candidate = str(cred_file)
+        else:
+            candidate = str(BASE / "ops-policy.json")
     file = Path(candidate)
     if file.is_file():
         try:

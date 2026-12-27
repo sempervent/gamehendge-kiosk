@@ -27,7 +27,7 @@ def collect(base, timeout=DEFAULT_TIMEOUT):
         "gamehendge_inference_up": 0,
         "gamehendge_inference_inventory_up": 0,
         "gamehendge_inference_models": 0,
-        "gamehendge_inference_accelerator_health": 0,
+        "gamehendge_inference_accelerator_established": 0,
         "gamehendge_inference_probe_seconds": 0,
     }
     try:
@@ -49,7 +49,7 @@ def collect(base, timeout=DEFAULT_TIMEOUT):
         pass
     # HTTP reachability and model inventory do not establish accelerator health
     # or successful inference. Those require a separate approved probe.
-    metrics["gamehendge_inference_accelerator_health"] = 0
+    metrics["gamehendge_inference_accelerator_established"] = 0
     metrics["gamehendge_inference_probe_seconds"] = round(time.time() - started, 3)
     metrics["gamehendge_inference_collected_seconds"] = time.time()
     return metrics

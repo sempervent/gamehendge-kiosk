@@ -1,4 +1,5 @@
 import {useMemo, useState} from 'react'
+import {formatEastern} from './timefmt'
 type Target={host:string;job:string;state:string;stamp:number;seconds:number;samples:number}
 export type Store={host:string;job:string;kind:string;name:string;extra:string;fields:Record<string,number|string>;at?:number;source?:string;ambiguous?:boolean;pool?:string;live?:boolean}
 const bytes=(v:number)=>{
@@ -66,7 +67,7 @@ export function inventory(items:Store[],targets:Target[],storage:string,now:numb
     if(valid||(!nas&&!Number.isFinite(size)&&free>=0))details.push([r.kind==='Mount'||r.kind==='Dataset'?'Available':'Free',bytes(zero?0:free)])
     if(Number.isFinite(num(f.allocated)))details.push(['Allocated',bytes(num(f.allocated))])
     if(valid&&!zero)details.push(['Allocation',(100*(1-free/size)).toFixed(1)+'%'])
-    if(r.at)details.push(['Last success',new Date(r.at*1000).toISOString().replace('T',' ').replace('.000Z',' UTC')])
+    if(r.at)details.push(['Last success',formatEastern(r.at)])
     if(Number.isFinite(elapsed))details.push(['Collection age',age(elapsed)])
     for(const [key,label] of Object.entries(labels))if(f[key]!=null&&key!=='allocated')details.push([label,['present','smart','online','collected','readonly','ioError'].includes(key)?f[key]===1?'Yes':'No':String(f[key])])
   }

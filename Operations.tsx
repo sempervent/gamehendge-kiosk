@@ -1,3 +1,4 @@
+import {formatEastern} from './timefmt'
 export type Incident={
  id:string;ruleId:string;resourceId:string;title:string;severity:string;confidence:string;state:string;
  host?:string;hosts?:string[];queue?:string;category?:string;evidence?:string[];actions?:string[];probableCauses?:string[];alternatives?:string[];
@@ -69,7 +70,7 @@ export function IncidentDetail({row,now,back}:{row?:Incident;now:number;back:()=
    <p>Evidence<em>{row.freshness||'unknown'}{(row.evaluatedAt||row.lastEvaluated)?` · evaluated ${age(now-(row.evaluatedAt||row.lastEvaluated||now))} ago`:''}</em></p>
    <p>Queue<em>{row.queue}</em></p>
    {row.state==='Unknown'&&row.unknownReason?<p>Uncertainty<em>{row.unknownReason}</em></p>:null}
-   {row.state==='Resolved'?<p>Resolved<em>{row.resolvedAt?age(now-row.resolvedAt)+' ago':'recorded'}</em></p>:null}
+   {row.state==='Resolved'?<p>Resolved<em>{row.resolvedAt?`${formatEastern(row.resolvedAt)} · ${age(now-row.resolvedAt)} ago`:'recorded'}</em></p>:null}
   </article>
   <article>
    <h2>Evidence</h2>
@@ -88,7 +89,7 @@ export function IncidentDetail({row,now,back}:{row?:Incident;now:number;back:()=
    <p>Also possible<em>{(row.alternatives||[])[0]||'None recorded'}</em></p>
    <p>How to verify<em>{row.recovery||row.completion||'Fresh measurements return to the recovery condition.'}</em></p>
    {row.recoveryCriteria?<p>Recovery criteria<em>{row.recoveryCriteria}</em></p>:null}
-   {row.recoveryTimestamp?<p>Recovery time<em>{age(now-row.recoveryTimestamp)} ago</em></p>:null}
+   {row.recoveryTimestamp?<p>Recovery time<em>{formatEastern(row.recoveryTimestamp)} · {age(now-row.recoveryTimestamp)} ago</em></p>:null}
    {row.operatorRecord?.status?<p>Operator record<em>{row.operatorRecord.status}{row.operatorRecord.note?` · ${row.operatorRecord.note}`:''}</em></p>:null}
    {row.completion&&row.completion!==row.recovery?<p>Maintenance complete<em>{row.completion}</em></p>:null}
    {(row.commands||[]).slice(0,3).map(item=><p key={item.command}>{item.rendered||item.note||item.command}</p>)}
