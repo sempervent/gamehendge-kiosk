@@ -239,7 +239,7 @@ def assemble(results, now):
     return dict(
         stores=items,
         at=now,
-        release="0.6.5",
+        release="0.7.0",
         displayTimezone="America/New_York",
         zfsSource=os.getenv("ZFS_TIMESTAMP_SOURCE", "auto"),
         roles=roles,
@@ -359,10 +359,81 @@ def refresh():
     return assembled
 
 
+LAST_GOOD = {}
+
+
+def _last_observations(assembled):
+    found = {}
+    stamp = assembled.get("at")
+    for host, values in (assembled.get("stats") or {}).items():
+        if not isinstance(values, dict):
+            continue
+        found[host] = {
+            "at": stamp,
+            "cpu": values.get("cpu"),
+            "temp": values.get("temp"),
+            "ram": values.get("ram"),
+        }
+    return found
+
+
+def _apply_degraded(assembled):
+    global LAST_GOOD
+    fixture = os.getenv("CONSOLE_FIXTURE")
+    if fixture:
+        import json
+        from pathlib import Path
+
+        path = Path(fixture)
+        if path.is_file():
+            payload = json.loads(path.read_text())
+        else:
+            import ops_fixture
+
+            payload = ops_fixture.scenario(fixture, now=time.time())
+        payload["synthetic"] = True
+        payload.setdefault("fixtureLabel", "SYNTHETIC FIXTURE · not live infrastructure")
+        return payload
+    failed = "targets" in (assembled.get("errors") or [])
+    if not failed and assembled.get("targets"):
+        LAST_GOOD = {
+            "snapshot": assembled,
+            "observations": _last_observations(assembled),
+        }
+        assembled["degraded"] = False
+        assembled["sourceFailure"] = None
+        assembled["lastSuccessfulAt"] = assembled.get("at")
+        assembled["lastSuccessfulObservations"] = LAST_GOOD["observations"]
+        return assembled
+    if LAST_GOOD.get("snapshot"):
+        previous = LAST_GOOD["snapshot"]
+        degraded = dict(previous)
+        degraded["errors"] = assembled.get("errors") or ["targets"]
+        degraded["degraded"] = True
+        degraded["sourceFailure"] = "prometheus"
+        degraded["currentAt"] = assembled.get("at")
+        degraded["at"] = assembled.get("at")
+        degraded["lastSuccessfulAt"] = previous.get("at")
+        degraded["observationAge"] = max(0, (assembled.get("at") or 0) - (previous.get("at") or 0))
+        degraded["lastSuccessfulObservations"] = LAST_GOOD.get("observations") or {}
+        targets = []
+        for target in previous.get("targets") or []:
+            row = dict(target)
+            row["lastKnownState"] = target.get("state")
+            row["state"] = "stale"
+            targets.append(row)
+        degraded["targets"] = targets
+        return degraded
+    assembled["degraded"] = True
+    assembled["sourceFailure"] = "prometheus"
+    assembled["lastSuccessfulAt"] = None
+    return assembled
+
+
 def snapshot():
     with lock:
         if time.time() - cache.get("at", 0) >= 15:
-            cache.update(refresh())
+            cache.update(_apply_degraded(refresh()) if not os.getenv("CONSOLE_FIXTURE") else _apply_degraded({}))
             try:
                 import ops
 

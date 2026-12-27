@@ -1,0 +1,378 @@
+"""Regression coverage for GH-DASH-1227 operational display semantics."""
+
+import json
+from pathlib import Path
+
+import ops
+import ops_backup
+import ops_fixture
+import ops_fleet
+import ops_gatus
+import ops_inventory
+import ops_maint
+import ops_policy
+import ops_rules
+import ops_time
+from test_ops import policy, snapshot
+
+
+def _eval(data, cfg=None, persist=False, db=None):
+    cfg = cfg or policy()
+    if persist:
+        return ops.evaluate(data, persist=True, db=db)
+    findings = ops_rules.evaluate(data, cfg)
+    return findings
+
+
+def test_prometheus_recovery_emits_normal_prom_finding():
+    findings = ops_rules.evaluate(snapshot(), policy())
+    promo = next(row for row in findings if row["ruleId"] == "GH.MON.PROM")
+    assert promo["outcome"] == "Normal"
+    assert "does not by itself resolve" in " ".join(promo["evidence"])
+
+
+def test_prometheus_unavailable_does_not_mark_fleet_down():
+    data = ops_fixture.scenario("prometheus-unavailable")
+    cfg = policy()
+    cfg["maintenanceRegister"] = data["maintenanceRegister"]
+    fleet = ops_fleet.fleet_state(data, cfg, ops_maint.load_register(cfg, data["at"]), data["at"])
+    assert fleet["sourceFailure"] == "prometheus"
+    assert all(row["observedAvailability"] == "unknown" for row in fleet["hosts"])
+    assert all(row["monitoringState"] == "unavailable" for row in fleet["hosts"])
+    findings = ops_rules.evaluate(data, cfg)
+    promo = next(row for row in findings if row["ruleId"] == "GH.MON.PROM")
+    assert promo["outcome"] == "Violating"
+    assert not any(
+        row["ruleId"] == "GH.MON.TARGET" and row["outcome"] == "Violating" for row in findings
+    )
+
+
+def test_intentionally_offline_is_not_an_incident():
+    data = ops_fixture.scenario("fleet-unknown-offline")
+    cfg = policy()
+    cfg["expectedOffline"] = data["expectedOffline"]
+    fleet = ops_fleet.fleet_state(data, cfg, [], data["at"])
+    offline = next(row for row in fleet["hosts"] if row["host"] == "pi-ai")
+    stale = next(row for row in fleet["hosts"] if row["host"] == "pi-hole")
+    assert offline["desiredState"] == "intentionally-offline"
+    assert offline["incident"] is False
+    assert stale["monitoringState"] == "collector-stale"
+    assert stale["observedAvailability"] == "unknown"
+
+
+def test_unknown_host_without_collector():
+    data = snapshot()
+    data["targets"] = [row for row in data["targets"] if row["host"] != "storage-example"]
+    fleet = ops_fleet.fleet_state(data, policy(), [], data["at"])
+    host = next(row for row in fleet["hosts"] if row["host"] == "storage-example")
+    assert host["monitoringState"] == "collector-missing"
+    assert host["displayState"] == "collector-missing"
+
+
+def test_planned_and_active_maintenance_from_register_not_scrapes():
+    planned = ops_fixture.scenario("bertha-planned-maintenance")
+    cfg = policy()
+    cfg["maintenanceRegister"] = planned["maintenanceRegister"]
+    records = ops_maint.load_register(cfg, planned["at"])
+    assert records[0]["state"] == "planned"
+    findings = ops_rules.evaluate(planned, cfg)
+    maint = next(row for row in findings if row["ruleId"] == "GH.MAINT.RECORD" and "bertha" in row["title"])
+    assert "SYNTHETIC" in " ".join(maint["evidence"])
+    assert "Failed scrapes are not treated as planned maintenance." not in " ".join(maint["evidence"])
+    down = snapshot(errors=["targets"], targets=[
+        {"host": "monitor-example", "job": "node-exporter", "state": "missing", "stamp": 0, "interval": 15},
+    ])
+    findings = ops_rules.evaluate(down, policy())
+    assert not any(row["ruleId"] == "GH.MAINT.RECORD" and row["outcome"] == "Violating" for row in findings)
+
+
+def test_maintenance_expiration_and_recovery_verification():
+    now = 5000
+    expired = ops_maint.derive_state(
+        {
+            "state": "planned",
+            "expectedStart": 1000,
+            "expectedCompletion": 2000,
+            "actualStart": None,
+            "actualCompletion": None,
+        },
+        now,
+    )
+    assert expired == "expired"
+    recovery = ops_maint.derive_state(
+        {
+            "state": "recovery-verification",
+            "expectedStart": 1000,
+            "actualStart": 1100,
+            "expectedCompletion": 2000,
+            "actualCompletion": 2100,
+            "recoveryStatus": "in-progress",
+        },
+        now,
+    )
+    assert recovery == "recovery-verification"
+    data = ops_fixture.scenario("bertha-recovery-verification")
+    cfg = policy()
+    cfg["maintenanceRegister"] = data["maintenanceRegister"]
+    records = ops_maint.load_register(cfg, data["at"])
+    assert records[0]["state"] == "recovery-verification"
+    assert records[0]["preObservations"]["cpuTemp"] == 83.0
+    assert records[0]["postObservations"]["cpuTemp"] == 58.0
+
+
+def test_queue_semantics_do_not_add_overlapping_counts(tmp_path, monkeypatch):
+    monkeypatch.setattr(ops, "forecasts", lambda snapshot, policy: {})
+    monkeypatch.setattr(ops, "history", lambda snapshot, policy: snapshot.get("history") or {})
+    result = ops.evaluate(snapshot(), persist=True, db=tmp_path / "incidents.sqlite")
+    counts = result["counts"]
+    assert counts["total"] == result["queueTotal"] == len(result["queue"])
+    assert (
+        counts["actNow"] + counts["investigate"] + counts["maintenance"] + counts["coverage"]
+        == counts["total"]
+    )
+    assert counts["active"] + counts["recovering"] + counts["unknown"] == counts["total"]
+    assert "not additional incidents" in result["queueSemantics"]["note"]
+    assert counts["urgent"] <= counts["total"]
+
+
+def test_tela_capacity_independent_of_snmp_failure():
+    data = ops_fixture.scenario("tela-capacity-snmp-unavailable")
+    findings = ops_rules.evaluate(data, policy())
+    mount = next(
+        row
+        for row in findings
+        if row["ruleId"] == "GH.CAP.FS" and row.get("resourceId") == "filesystem:bertha:/mnt/tela"
+    )
+    coverage = next(row for row in findings if row["ruleId"] == "GH.QNAP.COVERAGE")
+    vendor = next(row for row in findings if row["ruleId"] == "GH.QNAP.STATE")
+    assert mount["outcome"] == "Violating"
+    assert coverage["freshness"] == "stale" or coverage["outcome"] in ("Stale", "Violating")
+    assert vendor["outcome"] in ("Stale", "Unknown") or vendor.get("freshness") == "stale"
+    text = " ".join(vendor.get("evidence") or [])
+    assert "RAID" not in vendor["title"] or "not" in text.lower()
+    assert "confirmed RAID fault" in " ".join(vendor.get("evidence") or []) or "unknown" in vendor["title"].lower()
+
+
+def test_missing_backup_evidence_and_ha_sensors():
+    data = ops_fixture.scenario("backup-evidence-missing")
+    findings = ops_rules.evaluate(data, policy())
+    backup = next(row for row in findings if row["ruleId"] == "GH.BKP.EVIDENCE")
+    ha = next(row for row in findings if row["ruleId"] == "GH.IOT.BACKUP")
+    classified = ops_backup.classify_host({}, data["at"])
+    home = ops_backup.classify_home_assistant(data["haEntities"], True)
+    assert "0 of" in backup["title"]
+    assert classified["state"] == "evidence-unavailable"
+    assert classified["checksumProvesRestore"] is False
+    assert home["homeAssistant"] == "online"
+    assert home["backupEvidence"] == "evidence-unavailable"
+    assert "do not prove Home Assistant itself is unavailable" in home["note"]
+    assert "do not by themselves prove backup failure" in " ".join(ha["evidence"])
+
+
+def test_checksum_is_not_restore_verification():
+    row = ops_backup.classify_host({"backupAt": 1000, "backupIntegrity": 1}, 1100)
+    assert row["state"] == "integrity-verified"
+    assert row["recoverable"] is False
+    assert "checksum is not a restore test" in row["nextAction"].lower()
+
+
+def test_clock_skew_without_timex_fault_is_not_confirmed_drift():
+    data = snapshot()
+    data["stats"]["monitor-example"]["nodeTime"] = 1985
+    data["stats"]["monitor-example"]["clock"] = 1
+    data["stats"]["monitor-example"]["clockOffset"] = 0.004
+    data["targets"][0]["seconds"] = 0.2
+    findings = ops_rules.evaluate(data, policy())
+    skew = next(row for row in findings if row["ruleId"] == "GH.HOST.CLOCK.SKEW" and row["host"] == "monitor-example")
+    text = " ".join(skew["evidence"])
+    assert skew["outcome"] == "Violating"
+    assert "not necessarily actual clock drift" in text
+    assert "confirmedDrift" in (skew.get("measurements") or {})
+    assert skew["measurements"]["confirmedDrift"] is False
+
+
+def test_clock_skew_normal_when_within_policy():
+    data = snapshot()
+    data["stats"]["monitor-example"]["nodeTime"] = 2000
+    findings = ops_rules.evaluate(data, policy())
+    skew = next(row for row in findings if row["ruleId"] == "GH.HOST.CLOCK.SKEW" and row["host"] == "monitor-example")
+    assert skew["outcome"] == "Normal"
+
+
+def test_timezone_metadata_disagreement_is_not_effective_timezone_proof():
+    data = snapshot()
+    data["stats"]["monitor-example"]["timezoneMatch"] = 0
+    data["stats"]["monitor-example"]["timezoneAt"] = 2000
+    data["stats"]["monitor-example"]["timezoneOffset"] = -18000
+    findings = ops_rules.evaluate(data, policy())
+    zone = next(row for row in findings if row["ruleId"] == "GH.HOST.TIMEZONE" and row["host"] == "monitor-example")
+    text = " ".join(zone["evidence"])
+    assert "not proof that the effective runtime timezone is incorrect" in text
+    assert "not clock drift" in text
+
+
+def test_package_sensor_disagreement_keeps_coretemp_and_records_conflict(monkeypatch):
+    monkeypatch.setattr(ops, "forecasts", lambda snapshot, policy: {})
+    monkeypatch.setattr(ops, "history", lambda snapshot, policy: snapshot.get("history") or {})
+    data = snapshot()
+    data["sensors"] = [
+        {
+            "host": "monitor-example",
+            "chip": "platform_coretemp_0",
+            "sensor": "temp1",
+            "label": "Package id 0",
+            "value": 63.0,
+            "class": "cpu-package",
+        },
+        {
+            "host": "monitor-example",
+            "chip": "thermal_zone_3",
+            "sensor": "3",
+            "label": "x86_pkg_temp",
+            "value": 84.0,
+            "class": "cpu-package",
+        },
+        {
+            "host": "monitor-example",
+            "chip": "thermal_zone_0",
+            "sensor": "0",
+            "label": "acpitz",
+            "value": -263.2,
+            "class": "board",
+        },
+    ]
+    thermal = ops._thermal_visibility(data, policy(), [])
+    row = next(item for item in thermal["hosts"] if item["host"] == "monitor-example")
+    assert row["currentC"] == 63.0
+    assert row["sensor"] == "Package id 0"
+    assert row["packageConflict"] is True
+    assert row["alternatePackage"][0]["value"] == 84.0
+
+
+def test_dst_transitions_use_america_new_york():
+    spring = 1772953200  # 2026-03-08 07:00:00 UTC = 02:00 EST before jump? verify via helper
+    # Use explicit known instants.
+    before_spring = 1772949600  # 2026-03-08 06:00 UTC = 01:00 EST
+    after_spring = 1772953200  # 2026-03-08 07:00 UTC = 03:00 EDT
+    before_fall = 1793512800  # 2026-11-01 06:00 UTC = 01:00 EST? check
+    assert ops_time.eastern_offset_hours(before_spring) == -5
+    assert ops_time.eastern_offset_hours(after_spring) == -4
+    fall_before = 1793509200  # 2026-11-01 05:00 UTC = 01:00 EDT
+    fall_after = 1793516400  # 2026-11-01 07:00 UTC = 02:00 EST
+    assert ops_time.eastern_offset_hours(fall_before) == -4
+    assert ops_time.eastern_offset_hours(fall_after) == -5
+    assert "UTC-05:00" in ops_time.format_eastern(before_spring)
+    assert "UTC-04:00" in ops_time.format_eastern(after_spring)
+
+
+def test_butter_receipt_fixture_is_labeled_synthetic(tmp_path):
+    path = tmp_path / "receipts.json"
+    path.write_text(
+        json.dumps(
+            {
+                "schema": "gamehendge.inventory.receipt.v1",
+                "fixture": True,
+                "receipts": [
+                    {
+                        "resourceId": "host:forbin",
+                        "hostId": "forbin",
+                        "hardwareModel": "unknown",
+                        "architecture": "aarch64",
+                        "intendedRole": "secondary",
+                        "observedAvailability": "unknown",
+                        "observedAt": 2000,
+                        "capability": "system.identity",
+                        "capabilityVersion": "0",
+                        "receiptId": "fixture-1",
+                        "verificationStatus": "unverified",
+                        "provenance": "synthetic-butter-fixture",
+                        "unsupportedFields": ["serial"],
+                    },
+                    {
+                        "resourceId": "host:forbin",
+                        "hostId": "forbin",
+                        "hardwareModel": "other",
+                        "architecture": "aarch64",
+                        "observedAvailability": "online",
+                        "observedAt": 2001,
+                        "capability": "system.identity",
+                        "capabilityVersion": "0",
+                        "receiptId": "fixture-2",
+                        "verificationStatus": "unverified",
+                        "provenance": "synthetic-butter-fixture",
+                    },
+                ],
+            }
+        )
+    )
+    loaded = ops_inventory.load(path)
+    assert loaded["fixture"] is True
+    assert "Not live" in loaded["note"]
+    assert loaded["conflicts"]
+    assert any(row.get("field") == "serial" for row in loaded["unsupported"])
+
+
+def test_gatus_fixture_is_not_commissioned(tmp_path):
+    path = tmp_path / "gatus.json"
+    path.write_text(
+        json.dumps(
+            {
+                "schema": "gamehendge.gatus.v1",
+                "fixture": True,
+                "commissioned": True,
+                "observations": [
+                    {"resourceId": "host:olesteamy", "status": "up", "observedAt": 1}
+                ],
+            }
+        )
+    )
+    loaded = ops_gatus.load(path)
+    assert loaded["fixture"] is True
+    assert loaded["commissioned"] is False
+    missing = ops_gatus.load(tmp_path / "absent.json")
+    assert missing["commissioned"] is False
+    assert missing["observations"] == []
+
+
+def test_policy_credentials_still_load(monkeypatch, tmp_path):
+    cred = tmp_path / "creds"
+    cred.mkdir()
+    policy_file = cred / "ops-policy.json"
+    policy_file.write_text('{"retentionDays": 21, "maintenanceRegister": []}')
+    policy_file.chmod(0o600)
+    monkeypatch.setenv("CREDENTIALS_DIRECTORY", str(cred))
+    monkeypatch.delenv("OPS_POLICY", raising=False)
+    loaded = ops_policy.load()
+    assert loaded["retentionDays"] == 21
+
+
+def test_incident_persistence_and_recovery_across_unknown(tmp_path, monkeypatch):
+    monkeypatch.setattr(ops, "forecasts", lambda snapshot, policy: {})
+    monkeypatch.setattr(ops, "history", lambda snapshot, policy: snapshot.get("history") or {})
+    db = tmp_path / "incidents.sqlite"
+    first = ops.evaluate(snapshot(), persist=True, db=db)
+    ident = first["queue"][0]["id"]
+    degraded = snapshot(errors=["targets", "compute"])
+    unknown = ops.evaluate(degraded, persist=True, db=db)
+    kept = next(row for row in unknown["incidents"] if row["id"] == ident)
+    assert kept["state"] in ("Unknown", "Active", "Recovering", "Pending")
+    recovered = ops.evaluate(snapshot(), persist=True, db=db)
+    promo = next(row for row in recovered["incidents"] if row["ruleId"] == "GH.MON.PROM")
+    assert promo["state"] in ("Resolved", "Normal", "Recovering")
+
+
+def test_stale_observations_are_not_current():
+    data = ops_fixture.scenario("prometheus-unavailable")
+    fleet = ops_fleet.fleet_state(
+        data, policy(), ops_maint.load_register({"maintenanceRegister": data["maintenanceRegister"]}, data["at"]), data["at"]
+    )
+    bertha = next(row for row in fleet["hosts"] if row["host"] == "bertha")
+    assert bertha["currentMeasurements"] in ("stale", "unknown")
+    assert bertha["lastSuccessfulObservation"]["ageSeconds"] == 180
+
+
+def test_fixture_scenarios_are_labeled():
+    for name in ops_fixture.SCENARIOS:
+        data = ops_fixture.scenario(name)
+        assert data["synthetic"] is True
+        assert "SYNTHETIC" in data["fixtureLabel"]

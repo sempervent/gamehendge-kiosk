@@ -56,7 +56,7 @@ Storage freshness follows the producer of each record. Pool, dataset and member 
 
 For backend tests:
 
-    uv run --with-requirements requirements-dev.txt python -m pytest test_console.py test_ops.py test_stores.py test_preflight.py
+    uv run --with-requirements requirements-dev.txt python -m pytest test_console.py test_ops.py test_stores.py test_preflight.py test_dash.py
 
 With the service running on loopback, install Playwright Chromium and run:
 
@@ -131,3 +131,7 @@ Thermal findings include optional package throttle duration and window percentag
 ## Release 0.6.5
 
 Dashboard timestamps use America/New_York. Clock offset, timezone inventory and Prometheus outages are evaluated without treating missing measurements as recovery. Private policy is loaded through systemd credentials. See [operations](docs/operations.md).
+
+## Release 0.7.0
+
+Candidate operational display. Fleet desired state is independent of observed availability. Maintenance intent comes from an operator register. Prometheus failure keeps last-known observations with age and does not mark the fleet confirmed down. Queue totals count unique incidents. Backup evidence states, timezone metadata discrepancies, scrape-time comparison, thermal package counters and a read-only inventory receipt contract are explicit. See [operations](docs/operations.md), [maintenance](docs/maintenance.md) and [inventory contract](docs/inventory-contract.md).

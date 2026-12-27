@@ -13,35 +13,45 @@ export type Reconciliation={
  newlyDetected?:string[];investigating?:string[];recovering?:string[];recentlyResolved?:{id:string;title?:string;resolvedAt?:number}[];
  maintenance?:string[];coverage?:string[]
 }
+export type FleetHost={host:string;desiredState:string;observedAvailability:string;monitoringState:string;displayState:string;currentMeasurements?:string;provenance?:string[];lastSuccessfulObservation?:{at?:number;ageSeconds?:number;cpu?:number;temp?:number}}
+export type Maintenance={id?:string;target?:string;reason?:string;state?:string;expectedStart?:number;actualStart?:number;expectedCompletion?:number;actualCompletion?:number;dependencies?:string[];recoveryStatus?:string;synthetic?:boolean;preObservations?:Record<string,unknown>;postObservations?:Record<string,unknown>}
+export type ThermalHost={host:string;currentC?:number|null;sensor?:string|null;packageConflict?:boolean;alternatePackage?:{sensor?:string;value?:number}[];peakC?:number;minutesAbove?:number;cpu?:number|null;throttleEvents1h?:number|null;throttleSeconds1h?:number|null;durationAvailable?:boolean;fanAvailable?:boolean;freshness?:string;preMaintenance?:Record<string,unknown>;postMaintenance?:Record<string,unknown>}
+export type BackupHost={host:string;state:string;source?:string[];observedAt?:number|null;ageSeconds?:number|null;nextAction?:string}
 export type Operations={
  assessment:string;counts:Record<string,number>;queue:Incident[];incidents:Incident[];
  events:{at:number;incident_id:string;kind:string;detail:string}[];
  engine:{state:string;evaluatedAt?:number;durationMs?:number;error?:string|null};
- limitations?:string[];forecasts?:Record<string,unknown>;queueTotal?:number;reconciliation?:Reconciliation
+ limitations?:string[];forecasts?:Record<string,unknown>;queueTotal?:number;reconciliation?:Reconciliation;
+ queueSemantics?:{note?:string;uniqueUnresolved?:number};
+ fleet?:{hosts?:FleetHost[];counts?:Record<string,number>;sourceFailure?:string|null;independentMonitoring?:{commissioned?:boolean;note?:string;fixture?:boolean}};
+ maintenance?:Maintenance[];backup?:{hosts?:BackupHost[];homeAssistant?:{homeAssistant?:string;backupEvidence?:string;note?:string};backupEvidence?:string;restoreVerification?:string};
+ thermal?:{hosts?:ThermalHost[]};gatus?:{commissioned?:boolean;note?:string;fixture?:boolean};
+ inventory?:{fixture?:boolean;note?:string;receipts?:{hostId?:string;verificationStatus?:string;observedAvailability?:string}[]};
+ degraded?:boolean;sourceFailure?:string|null;lastSuccessfulAt?:number;synthetic?:boolean;fixtureLabel?:string;scenario?:string
 }
 const age=(s:number)=>!Number.isFinite(s)||s<0?'—':s>=86400?Math.floor(s/86400)+'d':s>=3600?Math.floor(s/3600)+'h':s>=60?Math.floor(s/60)+'m':Math.floor(s)+'s'
 const tone=(severity:string)=>severity==='P1'?'bad':severity==='P2'||severity==='P3'?'warn':''
 const whyText=(row:Incident)=>row.why&&row.why!=='This condition needs operator review.'?row.why:'This condition can hide a real fault or leave recovery unverified.'
-export function Operations({data,now,open,openQueue}:{data?:Operations;now:number;open:(id:string)=>void;openQueue?:()=>void}){
+export function Operations({data,now,open,openQueue,compact}:{data?:Operations;now:number;open:(id:string)=>void;openQueue?:()=>void;compact?:boolean}){
  const counts=data?.counts||{}
  const queue=data?.queue||[]
- const total=data?.queueTotal??queue.length
- const shown=queue.slice(0,4)
+ const total=data?.queueTotal??counts.total??queue.length
+ const shown=queue.slice(0,compact?3:4)
  const top=queue[0]
  const recon=data?.reconciliation||{}
  if(!data)return <article><h2>Operations</h2><p>Waiting for intelligence evaluation</p></article>
  return <div className="ops">
-  <section className="opstat"><small>Assessment</small><strong className={data.assessment==='Normal observed operation'?'good':data.assessment.includes('failed')?'bad':'warn'}>{data.assessment}</strong><small>Engine {data.engine?.state||'unknown'} · {data.engine?.durationMs??'—'} ms</small></section>
-  <section className="opstat"><small>Unresolved unique</small><strong className={counts.total?'bad':'good'}>{counts.total||0}</strong><small>Active {counts.active||0} · Recovering {counts.recovering||0} · Unknown {counts.unknown||0}</small></section>
-  <section className="opstat"><small>Act now / investigate</small><strong className={counts.actNow||counts.investigate?'warn':''}>{counts.actNow||0} / {counts.investigate||0}</strong><small>P1 {counts.critical||0} · P2 {counts.urgent||0}</small></section>
-  <section className="opstat"><small>Maintain / coverage</small><strong className={counts.maintenance||counts.coverage?'warn':'good'}>{counts.maintenance||0} / {counts.coverage||0}</strong><small>Unknown is not healthy · categories do not overlap</small></section>
+  <section className="opstat"><small>Assessment</small><strong className={data.assessment==='Normal observed operation'?'good':data.assessment.includes('failed')||data.assessment.includes('unavailable')?'bad':'warn'}>{data.assessment}</strong><small>{`Engine ${data.engine?.state||'unknown'} · ${data.engine?.durationMs??'—'} ms`}</small></section>
+  <section className="opstat"><small>Unique unresolved</small><strong className={total?'bad':'good'}>{total||0}</strong><small>State Active {counts.active||0} · Recovering {counts.recovering||0} · Unknown {counts.unknown||0}</small></section>
+  <section className="opstat"><small>Action partition</small><strong className={counts.actNow||counts.investigate?'warn':''}>{counts.actNow||0} act · {counts.investigate||0} investigate</strong><small>Maintain {counts.maintenance||0} · Coverage {counts.coverage||0} · sums to unique</small></section>
+  <section className="opstat"><small>Severity overlay</small><strong className={counts.critical||counts.urgent?'warn':'good'}>P1 {counts.critical||0} · P2 {counts.urgent||0}</strong><small>Severity is not added to the unique total</small></section>
   <div className="recon">
    <span>New {(recon.newlyDetected||[]).length}</span>
    <span>Investigating {(recon.investigating||[]).length}</span>
    <span>Recovering {(recon.recovering||[]).length}</span>
    <span>Resolved {(recon.recentlyResolved||[]).length}</span>
-   <span>Maintenance {(recon.maintenance||[]).length}</span>
-   <span>Coverage {(recon.coverage||[]).length}</span>
+   <span>Maint records {(data.maintenance||[]).length}</span>
+   <span>{data.degraded?'Prometheus stale':'Source live'}</span>
   </div>
   <div className="oplist">{shown.length?shown.map(row=><button key={row.id} onClick={()=>open(row.id)}><b className={tone(row.severity)}>{row.severity}</b><span>{row.title}</span><small>{row.queue} · {(row.actions||[])[0]||row.state} · {age(now-(row.firstObserved||now))}</small></button>):<article><h2>No actionable incidents</h2><p>Normal observed operation. Coverage limitations remain listed below.</p></article>}</div>
   <article className="opnote"><div><h2>{top?top.title:'Coverage'}</h2><small>{total>shown.length?`Showing ${shown.length} of ${total} unresolved findings. `:''}{top?(top.actions||[])[0]||(top.evidence||[])[0]:(data.limitations||[])[0]}</small></div>{openQueue&&total>0?<button className="queueopen" onClick={openQueue}>Open complete queue</button>:null}</article>

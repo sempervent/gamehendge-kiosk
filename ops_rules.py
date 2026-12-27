@@ -325,6 +325,7 @@ def evaluate(snapshot, policy, forecasts=None, previous=None):
                         "Prometheus query path is unavailable.",
                         "Monitoring unavailability is not proof that monitored infrastructure failed.",
                         "Existing incidents remain unresolved while measurements are missing.",
+                        "Last successful observations remain historical until fresh queries return.",
                     ],
                     actions=["Restore the monitoring path before judging host or storage health."],
                     recovery="Prometheus queries succeed and current measurements return.",
@@ -365,6 +366,25 @@ def evaluate(snapshot, policy, forecasts=None, previous=None):
                 severity="Informational",
                 evidence=["All console query groups succeeded."],
                 recovery="All console query groups succeed.",
+                immediateRecovery=True,
+                persistRequired=False,
+                evaluatedAt=now,
+                freshness="fresh",
+            )
+        )
+    if enabled("GH.MON.PROM") and not prometheus_unavailable:
+        add(
+            evaluation(
+                ruleId="GH.MON.PROM",
+                resourceId="collector:console:prometheus",
+                title="Prometheus query path available",
+                outcome="Normal",
+                severity="Informational",
+                evidence=[
+                    "Prometheus target queries succeeded.",
+                    "Monitoring recovery does not by itself resolve unrelated incidents.",
+                ],
+                recovery="Prometheus queries succeed and current measurements return.",
                 immediateRecovery=True,
                 persistRequired=False,
                 evaluatedAt=now,
@@ -813,30 +833,104 @@ def evaluate(snapshot, policy, forecasts=None, previous=None):
         node_time = _num(values.get("nodeTime"))
         stamp = _num((target or {}).get("stamp"))
         skew_limit = float(time_policy.get("skewSeconds") or 5)
-        if enabled("GH.HOST.CLOCK.SKEW") and node_time is not None and stamp is not None:
-            skew = abs(node_time - stamp)
-            if skew > skew_limit:
-                add(
-                    evaluation(
-                        ruleId="GH.HOST.CLOCK.SKEW",
-                        resourceId=f"host:{host}",
-                        title=f"{host} clock disagrees with scrape time",
-                        category="security",
-                        severity="P3",
-                        outcome="Violating",
-                        host=host,
-                        evidence=[
-                            f"Host clock differs from Prometheus scrape time by {skew:.1f}s",
-                            "This comparison uses UTC sample time, not local timezone.",
-                            "A clock discontinuity can invalidate historical analysis until timestamps agree again.",
-                        ],
-                        runbook="RB.HOST.CLOCK",
-                        recovery=f"Host clock and scrape timestamps agree within {skew_limit:.0f} seconds.",
-                        persistRequired=True,
-                        persistSeconds=policy.get("lifecycle", {}).get("clockPersistSeconds", 120),
-                        queue="Investigate",
+        if enabled("GH.HOST.CLOCK.SKEW"):
+            offset = _num(values.get("clockOffset"))
+            scrape_seconds = _num((target or {}).get("seconds"))
+            if node_time is None or stamp is None:
+                if prior("GH.HOST.CLOCK.SKEW", f"host:{host}"):
+                    add(
+                        evaluation(
+                            ruleId="GH.HOST.CLOCK.SKEW",
+                            resourceId=f"host:{host}",
+                            title=f"{host} scrape-time comparison unavailable",
+                            category="coverage",
+                            severity="P4",
+                            outcome="Stale",
+                            host=host,
+                            evidence=[
+                                "node_time_seconds or the Prometheus scrape timestamp is missing.",
+                                "A missing comparison is not confirmed clock drift.",
+                            ],
+                            runbook="RB.HOST.CLOCK",
+                            recovery="Host clock and scrape timestamps are both present.",
+                            queue="Improve monitoring",
+                            freshness="stale",
+                        )
                     )
+            else:
+                skew = abs(node_time - stamp)
+                evidence = [
+                    f"Host clock differs from Prometheus scrape time by {skew:.1f}s",
+                    "node_time_seconds is the exporter sample time, not an independent NTP measurement.",
+                    "This comparison uses UTC sample time, not local timezone.",
+                    f"Clock synchronization status {values.get('clock') if values.get('clock') is not None else 'unknown'}",
+                ]
+                if offset is not None:
+                    evidence.append(f"Kernel clock offset {offset:.6f}s")
+                if scrape_seconds is not None:
+                    evidence.append(f"Scrape duration {scrape_seconds:.3f}s")
+                confirmed_drift = (
+                    values.get("clock") == 0
+                    or (offset is not None and offset > float(time_policy.get("offsetSignificantSeconds") or 1.0))
                 )
+                if skew > skew_limit:
+                    if not confirmed_drift:
+                        evidence.extend(
+                            [
+                                "A scrape-time discrepancy is not necessarily actual clock drift.",
+                                "Synchronized timex status with a small kernel offset does not confirm a clock fault.",
+                            ]
+                        )
+                    else:
+                        evidence.append(
+                            "Timex evidence supports investigating a clock fault separately from timezone."
+                        )
+                    evidence.append(
+                        "A clock discontinuity can invalidate historical analysis until timestamps agree again."
+                    )
+                    add(
+                        evaluation(
+                            ruleId="GH.HOST.CLOCK.SKEW",
+                            resourceId=f"host:{host}",
+                            title=(
+                                f"{host} clock disagrees with scrape time"
+                                if confirmed_drift
+                                else f"{host} scrape-time comparison disagrees"
+                            ),
+                            category="security",
+                            severity="P3",
+                            confidence="High" if confirmed_drift else "Moderate",
+                            outcome="Violating",
+                            host=host,
+                            evidence=evidence,
+                            runbook="RB.HOST.CLOCK",
+                            recovery=f"Host clock and scrape timestamps agree within {skew_limit:.0f} seconds.",
+                            persistRequired=True,
+                            persistSeconds=policy.get("lifecycle", {}).get("clockPersistSeconds", 120),
+                            queue="Investigate",
+                            measurements={
+                                "skewSeconds": skew,
+                                "clockOffset": offset,
+                                "scrapeSeconds": scrape_seconds,
+                                "confirmedDrift": confirmed_drift,
+                            },
+                        )
+                    )
+                else:
+                    add(
+                        evaluation(
+                            ruleId="GH.HOST.CLOCK.SKEW",
+                            resourceId=f"host:{host}",
+                            title=f"{host} scrape-time comparison within policy",
+                            outcome="Normal",
+                            severity="Informational",
+                            host=host,
+                            evidence=evidence,
+                            immediateRecovery=True,
+                            persistRequired=True,
+                            recoverSeconds=policy.get("lifecycle", {}).get("clockRecoverSeconds", 180),
+                        )
+                    )
         timezone_match = values.get("timezoneMatch")
         timezone_at = _num(values.get("timezoneAt"))
         if enabled("GH.HOST.TIMEZONE"):
@@ -869,26 +963,35 @@ def evaluate(snapshot, policy, forecasts=None, previous=None):
                         outcome="Normal",
                         severity="Informational",
                         host=host,
-                        evidence=["Timezone policy match is 1."],
+                        evidence=[
+                            "Timezone policy match is 1.",
+                            "Effective timezone and configured metadata are evaluated separately when both exist.",
+                        ],
                         immediateRecovery=True,
                         persistRequired=False,
                     )
                 )
             else:
+                zone_offset = _num(values.get("timezoneOffset"))
+                evidence = [
+                    "Timezone policy match is 0.",
+                    "This is a configuration discrepancy, not proof that the effective runtime timezone is incorrect.",
+                    "Timezone inconsistency is not clock drift.",
+                    "Stale /etc/timezone metadata is not treated as the effective timezone.",
+                ]
+                if zone_offset is not None:
+                    evidence.append(f"Collector timezone offset {zone_offset:.0f}s")
                 add(
                     evaluation(
                         ruleId="GH.HOST.TIMEZONE",
                         resourceId=f"host:{host}",
-                        title=f"{host} timezone inconsistent with America/New_York",
+                        title=f"{host} timezone metadata disagrees with America/New_York",
                         category="maintenance",
                         severity="P4",
                         outcome="Violating",
                         host=host,
-                        evidence=[
-                            "Timezone policy match is 0.",
-                            "Timezone inconsistency is not clock drift.",
-                        ],
-                        actions=["Set the system timezone to America/New_York using the platform mechanism."],
+                        evidence=evidence,
+                        actions=["Compare effective timezone, configured metadata and clock synchronization before changing time configuration."],
                         runbook="RB.HOST.TIMEZONE",
                         recovery="Timezone inventory reports America/New_York.",
                         queue="Schedule maintenance",
@@ -1022,10 +1125,18 @@ def evaluate(snapshot, policy, forecasts=None, previous=None):
                     evidence.append(f"Load1 {load:.2f}")
                 if iowait is not None:
                     evidence.append(f"I/O wait {iowait:.1f}%")
-                if throttle is not None:
+                if throttle is not None and throttle < 0:
+                    evidence.append("Package throttle counter reset detected.")
+                    evidence.append(
+                        "A counter reset is not treated as a negative throttle rate."
+                    )
+                elif throttle is not None:
                     evidence.append(f"Thermal throttle increase 1h {throttle:.0f}")
                     evidence.append(
                         "Throttle increase uses the package counter, not duplicated per-core copies."
+                    )
+                    evidence.append(
+                        "Throttle event count is distinct from elapsed throttling duration."
                     )
                 if (
                     throttle_seconds is not None
@@ -1372,7 +1483,11 @@ def evaluate(snapshot, policy, forecasts=None, previous=None):
                         "Missing evidence is not a successful backup.",
                     ],
                     affected=backup_uncovered,
-                    actions=["Install or repair the backup evidence collector on each uncovered host."],
+                    actions=[
+                        "Install or repair the backup evidence collector on each uncovered host.",
+                        "Record whether backups are not configured, scheduled, attempted or completed.",
+                        "Do not treat a checksum as restore verification.",
+                    ],
                     recovery="Valid backup timestamps become available on every expected host.",
                     runbook="RB.BACKUP.EVIDENCE",
                     queue="Improve monitoring",
@@ -2234,7 +2349,31 @@ def evaluate(snapshot, policy, forecasts=None, previous=None):
             resource = row.get("resourceId") or ""
             if resource.startswith(f"volume:{nas}:"):
                 volume_ids.append(resource.split(":")[-1])
-        for name in sorted({item for item in volume_ids if item}):
+        names = sorted({item for item in volume_ids if item})
+        if not names and enabled("GH.QNAP.STATE"):
+            add(
+                evaluation(
+                    ruleId="GH.QNAP.STATE",
+                    resourceId=f"appliance:{nas}",
+                    title=f"{nas} vendor state unknown",
+                    category="reliability",
+                    severity="P3",
+                    outcome="Stale",
+                    host=nas,
+                    evidence=[
+                        "QNAP monitoring path is not up.",
+                        "Vendor state is unknown when vendor evidence is stale.",
+                        "Unknown vendor state is not a confirmed RAID fault.",
+                    ],
+                    actions=["Restore the QNAP monitoring path before judging vendor volume state."],
+                    runbook="RB.STORAGE.CAPACITY",
+                    recovery="Appliance reports a current volume state.",
+                    queue="Investigate",
+                    persistRequired=False,
+                    freshness="stale",
+                )
+            )
+        for name in names:
             if enabled("GH.CAP.VOLUME"):
                 add(
                     evaluation(
@@ -2511,7 +2650,8 @@ def evaluate(snapshot, policy, forecasts=None, previous=None):
                             host=roles.get("automation"),
                             evidence=evidence,
                             actions=[
-                                "Inspect the Home Assistant backup integration and confirm whether backups are configured."
+                                "Inspect the Home Assistant backup integration and confirm whether backups are configured.",
+                                "Unavailable backup sensors do not prove Home Assistant itself is unavailable.",
                             ],
                             diagnostics=[
                                 "Open the backup manager entity and integration status.",
@@ -2629,8 +2769,117 @@ def evaluate(snapshot, policy, forecasts=None, previous=None):
             )
 
     findings = _apply_relationships(findings, policy)
+    findings = _apply_maintenance(findings, policy, snapshot, now, enabled, add)
+    findings = _relate_storage(findings)
     findings = _apply_completions(findings, policy, now)
     return [fill_why(row) for row in findings if row.get("ruleId") not in disabled]
+
+
+def _apply_maintenance(findings, policy, snapshot, now, enabled, add):
+    from ops_maint import load_register
+    from ops_time import format_eastern
+
+    records = load_register(policy, now)
+    if not enabled("GH.MAINT.RECORD"):
+        return findings
+    if not records:
+        add(
+            evaluation(
+                ruleId="GH.MAINT.RECORD",
+                resourceId="maintenance:register",
+                title="No operator maintenance records",
+                outcome="Normal",
+                severity="Informational",
+                evidence=[
+                    "Maintenance intent is absent.",
+                    "Failed scrapes are not treated as planned maintenance.",
+                ],
+                immediateRecovery=True,
+                persistRequired=False,
+            )
+        )
+        return findings
+    for record in records:
+        state = record.get("state") or "unknown"
+        evidence = [
+            f"Target {record.get('target')}",
+            f"Operator reason: {record.get('reason')}",
+            f"Maintenance state {state}",
+            f"Source {record.get('source')}",
+            "Maintenance intent comes from operator evidence, not failed scrapes.",
+        ]
+        if record.get("synthetic"):
+            evidence.append("SYNTHETIC maintenance record. Not an actual completed maintenance operation.")
+        for label, key in (
+            ("Expected start", "expectedStart"),
+            ("Actual start", "actualStart"),
+            ("Expected completion", "expectedCompletion"),
+            ("Actual completion", "actualCompletion"),
+        ):
+            stamp = record.get(key)
+            if stamp:
+                evidence.append(f"{label} {format_eastern(stamp)}")
+        if record.get("dependencies"):
+            evidence.append("Affected dependencies: " + ", ".join(record.get("dependencies") or []))
+        if record.get("preObservations"):
+            evidence.append("Pre-maintenance observations are recorded.")
+        if record.get("postObservations"):
+            evidence.append("Post-maintenance observations are recorded.")
+        evidence.append(f"Recovery verification {record.get('recoveryStatus') or 'unknown'}")
+        violating = state in ("planned", "active", "recovery-verification", "expired", "abandoned", "unknown")
+        add(
+            evaluation(
+                ruleId="GH.MAINT.RECORD",
+                resourceId=f"maintenance:{record.get('id')}",
+                title=f"{record.get('target')} maintenance {state}",
+                category="maintenance",
+                severity="P3" if state in ("active", "recovery-verification", "expired") else "P4",
+                outcome="Violating" if violating else "Normal",
+                host=record.get("target") if record.get("target") not in ("monitoring",) else "",
+                evidence=evidence,
+                actions=["Follow the recorded maintenance plan. The kiosk does not shut down or restart hosts."],
+                recovery="Operator records completion and recovery verification.",
+                runbook="RB.MONITOR.PROM",
+                queue="Schedule maintenance" if violating else "Informational",
+                persistRequired=False,
+                immediateRecovery=not violating,
+            )
+        )
+    return findings
+
+
+def _relate_storage(findings):
+    groups = {}
+    for row in findings:
+        host = row.get("host")
+        if not host:
+            continue
+        if row.get("ruleId") in (
+            "GH.CAP.VOLUME",
+            "GH.CAP.FS",
+            "GH.QNAP.STATE",
+            "GH.QNAP.COVERAGE",
+            "GH.MON.TARGET",
+        ):
+            groups.setdefault(host, []).append(row)
+    for host, rows in groups.items():
+        ids = [f"{row.get('ruleId')}:{row.get('resourceId')}" for row in rows]
+        for row in rows:
+            related = [ident for ident in ids if ident != f"{row.get('ruleId')}:{row.get('resourceId')}"]
+            if related:
+                row.setdefault("related", [])
+                for ident in related:
+                    if ident not in row["related"]:
+                        row["related"].append(ident)
+                if row.get("ruleId") == "GH.QNAP.STATE" and row.get("freshness") == "stale":
+                    row.setdefault("evidence", []).append(
+                        "Vendor state is unknown while vendor evidence is stale. This is not a confirmed RAID fault."
+                    )
+                if row.get("ruleId") == "GH.QNAP.COVERAGE":
+                    row.setdefault("evidence", []).append(
+                        "RAID health remains unknown without actual RAID or disk evidence."
+                    )
+    return findings
 
 
 def _apply_relationships(findings, policy):

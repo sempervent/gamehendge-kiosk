@@ -2,7 +2,7 @@
 
 ## Deploy and verify
 
-From an existing native clone, run git pull --ff-only, then sudo bash manage.sh upgrade. This preserves your current launcher and reads the private .env in the checkout. Reload Chromium. The legacy /healthz console field stays at 0.1.0 for older startup scripts. Use /api/status for the application release. Release 0.6.5 also exposes /api/operations. Operator-facing timestamps use America/New_York. Internal timestamps remain UTC. Incident history is stored in the systemd state directory and is preserved across application upgrades.
+From an existing native clone, run git pull --ff-only, then sudo bash manage.sh upgrade. This preserves your current launcher and reads the private .env in the checkout. Reload Chromium. The legacy /healthz console field stays at 0.1.0 for older startup scripts. Use /api/status for the application release. Release 0.7.0 also exposes /api/operations. Operator-facing timestamps use America/New_York. Internal timestamps remain UTC. Incident history is stored in the systemd state directory and is preserved across application upgrades.
 
 Optional private policy belongs in ops-policy.json or OPS_POLICY. Copy ops-policy.example.json and keep the private file out of git. The native service uses DynamicUser and loads the policy through systemd credentials, so `manage.sh` installs the private file mode 600. `.env` remains mode 600 because systemd reads it before dropping privileges.
 
@@ -15,7 +15,7 @@ Optional private policy belongs in ops-policy.json or OPS_POLICY. Copy ops-polic
             print(t["host"],t["state"],sorted(d["stats"].get(t["host"],{})))
     print("Storage",d["stats"].get("storage",{}))'
 
-Check the header shortcuts Ops, Actions, Storage, Hosts and Alerts, wrap the navigation in both directions, and scroll long alert lists. At 1280 × 400 check Operations, Actions and the last row of each host view. Confirm that a down target identifies the failed monitoring path and that missing RAID tables remain a coverage gap. Validate a few values against Prometheus and the host. If the backend is unavailable, readings should disappear and recover on reconnect. The header shows the age of the local snapshot. The Services page shows individual scrape age. Keep clocks synchronized. See [operational intelligence](intelligence.md) for incident investigation and recovery.
+Check the header shortcuts Ops, Actions, Storage, Hosts and Queue, wrap the navigation in both directions, and scroll long alert lists. The Queue count is the unique unresolved incident total, not a severity overlay. At 1280 × 400 check Operations, Actions and the last row of each host view. Confirm that a down target identifies the failed monitoring path and that missing RAID tables remain a coverage gap. Validate a few values against Prometheus and the host. If the backend is unavailable, the last snapshot remains visible with an explicit offline or stale banner and recover on reconnect. The header shows the age of the local snapshot. The Services page shows individual scrape age. Keep clocks synchronized. See [operational intelligence](intelligence.md) for incident investigation and recovery.
 
 ## Interpret before acting
 

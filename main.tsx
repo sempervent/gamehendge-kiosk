@@ -7,8 +7,8 @@ import {formatEasternClock} from './timefmt'
 import './style.css'
 
 export const pages=['Operations','Actions','Overview','Compute','Network','Storage','Services','IoT','Containers','AI','Power','Security','Resilience','Recovery','Alerts','Trends','Hosts','Scrapes']
-type Target={job:string;host:string;state:string;seconds:number;samples:number;stamp:number;interval:number}
-type Snapshot={stores?:Store[];zfsSource?:string;roles:Record<string,string>;targets:Target[];at:number;stats:Record<string,Record<string,number>>;errors:string[];alerts:string[][];power:[string,number][];operations?:Ops}
+type Target={job:string;host:string;state:string;seconds:number;samples:number;stamp:number;interval:number;lastKnownState?:string}
+type Snapshot={stores?:Store[];zfsSource?:string;roles:Record<string,string>;targets:Target[];at:number;stats:Record<string,Record<string,number>>;errors:string[];alerts:string[][];power:[string,number][];operations?:Ops;degraded?:boolean;sourceFailure?:string|null;lastSuccessfulAt?:number;observationAge?:number;synthetic?:boolean;fixtureLabel?:string;sensors?:{host:string;label?:string;value:number;class?:string}[]}
 const num=(v:number,unit='',digits=0)=>Number.isFinite(v)?v.toFixed(digits)+unit:'—'
 const age=(s:number)=>!Number.isFinite(s)||s<0?'—':s>=86400?num(Math.floor(s/86400),'d ')+num(Math.floor(s/3600)%24,'h'):s>=3600?num(Math.floor(s/3600),'h ')+num(Math.floor(s/60)%60,'m'):s>=60?num(Math.floor(s/60),'m ')+num(Math.floor(s)%60,'s'):num(s,'s')
 const tone=(s:string)=>s==='up'?'good':['down','firing','failed','read only','not online'].includes(s)?'bad':'warn'
@@ -33,7 +33,7 @@ export function Console(){
       const r=await fetch('/api/status',{cache:'no-store',signal:AbortSignal.timeout(18000)})
       if(!r.ok)throw Error()
       const snapshot=await r.json()
-      if(!snapshot.targets?.length)throw Error()
+      if(!snapshot.targets?.length && !snapshot.degraded)throw Error()
       if(alive){update(snapshot);fail(false)}
     }catch{if(alive)fail(true)}
     finally{if(alive)timer=window.setTimeout(poll,20000)}
@@ -42,8 +42,9 @@ export function Console(){
  },[])
  const rotate=(d:number)=>shift(n=>(n+d+pages.length)%pages.length)
  const go=(n:number)=>{toggle(false);select(n);shift(Math.max(0,n-1))}
- const stale=data&&(now-data.at>55||now-data.at < -30)
- const d=stale||offline?undefined:data
+ const stale=!!(data&&(now-data.at>55||now-data.at < -30)&&!data.degraded)
+ const d=data
+ const sourceDown=!!(d?.degraded||d?.sourceFailure||d?.errors?.includes('targets'))
  const targets=(d?.targets||[]).map(t=>t.state==='up'&&now-t.stamp>2*t.interval+30?{...t,state:'stale'}:t)
  const roles=d?.roles||{}
  const hosts=targets.filter(t=>t.job==='node-exporter').map(t=>t.host)
@@ -55,7 +56,7 @@ export function Console(){
  useEffect(()=>{
    if(d?.roles&&Number.isFinite(d.at))record(old=>append(old,{at:d.at,...current}))
  },[d?.at])
- const focus=hosts.includes(selected)?selected:hosts[0]
+ const focus=hosts.includes(selected)?selected:(hosts.includes(roles.monitor)?roles.monitor:hosts[0])
  const nasTarget=find(roles.nas,'qnap'),nas=state(roles.nas,'qnap')
  const q=nas==='up'?stats('nas'):{}
  const uptime=Math.abs(q.uptimeStamp-(nasTarget?.stamp||0))<5?age(q.uptime):'—'
@@ -97,7 +98,7 @@ export function Console(){
    if(!seen.has(key))issue(r.host,name,r.status.toLowerCase())
    seen.add(key)
  }
- const summary=offline?'API offline':stale?'Stale':!d?'Connecting':d.errors.includes('targets')?'Prometheus error':d.errors.length?'Partial':broken.length?'Check targets':'Data live'
+ const summary=offline?(d?'API offline · last snapshot':'API offline'):sourceDown?'Prometheus unavailable':stale?'Stale':!d?'Connecting':d.errors.length?'Partial':broken.length?'Check targets':'Data live'
  const table=(headers:string[],rows:React.ReactNode[][])=><div className="table" style={{gridTemplateColumns:page===17?"1.45fr 1fr 1fr .85fr 1.35fr":'1.35fr '+ '1fr '.repeat(headers.length-1)}}>{headers.map(x=><small key={x}>{x}</small>)}{rows.map((r,i)=><Fragment key={i}>{r.map((v,j)=><span key={j}>{v}</span>)}</Fragment>)}</div>
  const checks=(group:string,label:string,columns:[string,(r:typeof security[number])=>React.ReactNode][])=>{
    if(d?.errors.includes('targets')||d?.errors.includes(group))
@@ -112,6 +113,7 @@ export function Console(){
  }
  const evidence=(at:number,goal:number)=>!Number.isFinite(at)?null:now<at?<b className="warn">Clock skew</b>:now-at>goal?<b className="warn">Overdue · {age(now-at)}</b>:age(now-at)
  const ops=d?.operations
+ const queueTotal=ops?.queueTotal??ops?.queue.length??issues.length
  const openIncident=(id:string)=>{inspect(id);toggle(false);select(1)}
  const openQueue=()=>{inspect('');toggle(false);select(1)}
  const related=(categories:string[])=>(ops?.queue||[]).filter(row=>categories.includes(row.category||'')).slice(0,2)
@@ -122,13 +124,13 @@ export function Console(){
  }
  const body=()=>{
  switch(page){
- case 0:return <Operations data={ops} now={now} open={openIncident} openQueue={openQueue}/>
+ case 0:return <Operations data={ops} now={now} open={openIncident} openQueue={openQueue} compact={Boolean(d?.fixtureLabel||sourceDown||offline)}/>
  case 1:return incident?<IncidentDetail row={(ops?.incidents||ops?.queue||[]).find(row=>row.id===incident)} now={now} back={()=>inspect('')}/>:<Actions data={ops} now={now} filter={filter} setFilter={setFilter} open={openIncident}/>
  case 2:return <div className="overview">
- <Panel title="Scrape targets" style="hero" open={()=>go(6)}>
-   <strong className={broken.length||d?.errors.includes('targets')?'warn':'good'}>{d?.errors.includes('targets')?'Error':targets.length-broken.length}<span>/ {targets.length}</span></strong>
-   <span className="segments">{targets.map(t=><i key={t.job+t.host} className={tone(t.state)} title={t.host+' · '+t.job+' · '+t.state}/>)}</span>
-   <small>{hosts.filter(h=>state(h)==='up').length} / {hosts.length} Linux hosts · {roles.monitor}</small>
+ <Panel title="Fleet operating state" style="hero" open={()=>go(16)}>
+   <strong className={sourceDown||broken.length?'warn':'good'}>{sourceDown?'Unknown':(ops?.fleet?.counts?.observedOnline??hosts.filter(h=>state(h)==='up').length)}<span>/ {(ops?.fleet?.hosts||hosts).length}</span></strong>
+   <span className="segments">{(ops?.fleet?.hosts||[]).map(h=><i key={h.host} className={h.observedAvailability==='online'&&h.monitoringState==='available'?'good':h.desiredState==='intentionally-offline'?'':'warn'} title={h.host+' · '+h.displayState}/>)}</span>
+   <small>{sourceDown?`Monitoring unavailable · last ${age(now-(d?.lastSuccessfulAt||d?.at||now))} ago`:`Online ${ops?.fleet?.counts?.observedOnline??'—'} · Collector missing ${ops?.fleet?.counts?.collectorMissing??0} · Maint ${ops?.fleet?.counts?.plannedMaintenance??0}`}</small>
  </Panel>
  <Panel title="Host averages" open={()=>go(3)}><span className="pair">{signals.slice(0,2).map(k=><Signal key={k} name={k} current={current[k]} history={history}/>)}</span></Panel>
  <Panel title={'Storage · '+overall(stores)} open={()=>go(5)}>
@@ -140,7 +142,7 @@ export function Console(){
   <strong>{d?.errors.includes('security')?'Query failed':covered?covered+' / '+hosts.length*5:'No reports'}</strong>
   <small>Host checks reporting</small>
  </Panel>
- <button className="finding" onClick={()=>go(14)}><b className={issues.length?'warn':''}>{issues.length} {issues.length===1?'finding':'findings'}</b><span>{issues.length?issues[0].join('  ·  '):'No active findings in reporting sources'}</span><span>Alerts ↗</span></button>
+ {(ops?.queue||[]).length?<button className="finding" onClick={()=>openIncident(ops!.queue[0].id)}><b className={ops!.queue[0].severity==='P1'||ops!.queue[0].severity==='P2'?'bad':'warn'}>{(ops!.queueTotal??ops!.queue.length)} operational {(ops!.queueTotal??ops!.queue.length)===1?'finding':'findings'}</b><span>{ops!.queue[0].severity} · {ops!.queue[0].title}</span><span>Actions ↗</span></button>:<button className="finding" onClick={()=>go(14)}><b className={issues.length?'warn':''}>{issues.length} {issues.length===1?'finding':'findings'}</b><span>{issues.length?issues[0].join('  ·  '):'No active findings in reporting sources'}</span><span>Alerts ↗</span></button>}
  </div>
  case 3:return <>{context(['performance'])}{table(['Host','Scrape','CPU · 2m','Memory','Load · 1m','Uptime'],hosts.map(h=>[h,<Tag s={state(h)}/>,<Meter v={node(h).cpu}/>,<Meter v={node(h).ram}/>,num(node(h).load,'',2),age(node(h).boot)]))}</>
  case 4:return <>{context(['reliability'])}{table(['Host · filtered interfaces','Receive · Mb/s','Transmit · Mb/s','Scrape age'],hosts.map(h=>[h,num(node(h).rx,'',3),num(node(h).tx,'',3),age(now-(find(h)?.stamp??NaN))]))}</>
@@ -157,17 +159,26 @@ export function Console(){
    ['Textfile',({m})=>Number.isFinite(m.fileError)?mark(m.fileError,1,'OK','Error'):null],
    ['SSH − / + · 15m',({failures,accepted})=>[failures,accepted].some(Number.isFinite)?<>{metric(failures,5)} / {num(accepted)}</>:null]
  ])}</>
- case 12:return checks('resilience','resilience',[
+ case 12:return <>{context(['maintenance','environmental'])}<div className="legend">{(ops?.maintenance||[]).length?`Maintenance ${(ops?.maintenance||[]).map(row=>`${row.target} ${row.state}${row.synthetic?' · SYNTHETIC':''}`).join(' · ')}`:'No operator maintenance records · failed scrapes are not planned maintenance'} · Bertha {(ops?.thermal?.hosts||[]).find(row=>row.host===roles.monitor)?.freshness||'unknown'} · peak {num((ops?.thermal?.hosts||[]).find(row=>row.host===roles.monitor)?.peakC??NaN,' C',1)}</div>{checks('resilience','resilience',[
    ['Root free',({m})=>Number.isFinite(m.freeRoot)?<span className={m.freeRoot<10?'bad':''}>{num(m.freeRoot,'%')}</span>:null],
    ['Root mode',({m})=>Number.isFinite(m.readonly)?mark(m.readonly,1,'RW','RO'):null],
    ['OOM · 1h',({m})=>Number.isFinite(m.oom)?metric(m.oom,1):null],
    ['Failed units',({m})=>Number.isFinite(m.failed)?metric(m.failed,1):null],
    ['Conntrack',({m})=>Number.isFinite(m.ct)?metric(m.ct,85,'%'):null],
    ['NIC errs · 1h',({m})=>Number.isFinite(m.linkErrors)?metric(m.linkErrors,1):null]
- ])
- case 13:return <>{context(['protection'])}{checks('security','recovery',[
-   ['Backup age · goal 36h',({m})=>evidence(m.backupAt,36*3600)],
-   ['Restore test age · goal 90d',({m})=>evidence(m.restoreAt,90*86400)]
+ ])}</>
+ case 13:return <>{context(['protection'])}<div className="legend">Backup evidence {ops?.backup?.backupEvidence||'unknown'} · Restore {ops?.backup?.restoreVerification||'unknown'} · HA {ops?.backup?.homeAssistant?.homeAssistant||'unknown'} · {ops?.backup?.homeAssistant?.note||'Checksums do not prove recoverability'}</div>{checks('security','recovery',[
+   ['Backup evidence',({h,m})=>{
+     const row=(ops?.backup?.hosts||[]).find(item=>item.host===h)
+     if(row)return <span className={row.state==='restore-tested'||row.state==='completed'?'good':'warn'}>{row.state}{row.observedAt?` · ${age(now-row.observedAt)}`:''}</span>
+     return evidence(m.backupAt,36*3600) || <b className="warn">Evidence unavailable</b>
+   }],
+   ['Restore evidence',({h,m})=>{
+     const row=(ops?.backup?.hosts||[]).find(item=>item.host===h)
+     if(row?.state==='restore-tested')return evidence(m.restoreAt,90*86400)
+     if(Number.isFinite(m.restoreAt))return evidence(m.restoreAt,90*86400)
+     return <b className="warn">Restore unverified</b>
+   }]
  ])}</>
  case 14:return <><div className="legend">Prometheus alerts and local findings · {covered} / {hosts.length*5} security checks reporting</div>{issues.length?table(['Source','Host or check','State'],issues.map(([x,y,s])=>[x,y,<Tag s={s}/>])):<h2>No active findings in reporting sources</h2>}</>
  case 15:return <>
@@ -175,14 +186,28 @@ export function Console(){
  <div className="charts">{signals.map(k=><Signal key={k} name={k} current={current[k]} history={history} large/>)}</div></>
  case 16:{
    if(!focus)return <h2>No Linux hosts configured</h2>
-   const m=node(focus)
+   const m=sourceDown?(stats(focus)||{}):node(focus)
+   const fleet=(ops?.fleet?.hosts||[]).find(row=>row.host===focus)
+   const thermal=(ops?.thermal?.hosts||[]).find(row=>row.host===focus)
+   const last=fleet?.lastSuccessfulObservation
    return <div className="hosts">
-    <div className="picker">{hosts.map(h=><button key={h} aria-pressed={h===focus} onClick={()=>choose(h)}>{h}<Tag s={state(h)}/></button>)}</div>
-    {state(focus)!=='up'?<article><h2>{focus}<Tag s={state(focus)}/></h2><p>No current host readings</p></article>:<>
-    <article><h2>{focus}</h2><p>CPU <Meter v={m.cpu}/></p><p>Memory <Meter v={m.ram}/></p>
-    <p>Load · 1m <em>{num(m.load,'',2)}</em></p><p>Uptime <em>{age(m.boot)}</em></p><p>Peak sensor <em>{num(m.temp,' °C',1)}</em></p></article>
-    <article><h2>Disk &amp; network</h2><p>Root free <em>{num(m.freeRoot,'%')}</em></p><p>Root mode <em>{mark(m.readonly,1,'Read/write','Read only')}</em></p>
-    <p>Receive <em>{num(m.rx,' Mb/s',3)}</em></p><p>Transmit <em>{num(m.tx,' Mb/s',3)}</em></p><p>NIC errors · 1h <em>{num(m.linkErrors)}</em></p></article></>}
+    <div className="picker">{(ops?.fleet?.hosts||hosts.map(h=>({host:h,displayState:state(h)}))).map(h=><button key={h.host} aria-pressed={h.host===focus} onClick={()=>choose(h.host)}>{h.host}<Tag s={h.displayState||state(h.host)}/></button>)}</div>
+    {fleet?.observedAvailability!=='online'&&!sourceDown&&state(focus)!=='up'?<article><h2>{focus}<Tag s={fleet?.displayState||state(focus)}/></h2><p>Desired {fleet?.desiredState||'unknown'} · observed {fleet?.observedAvailability||'unknown'}</p><p>Monitoring {fleet?.monitoringState||'unknown'}</p><p>Last success {last?.at?age(now-last.at)+' ago':'unknown'}</p><p>Provenance {(fleet?.provenance||[]).join(', ')||'unknown'}</p></article>:<>
+    <article><h2>{focus}</h2><p>Desired <em>{fleet?.desiredState||'in-service'}</em></p><p>Observed <em>{fleet?.observedAvailability||state(focus)}</em></p>
+    <p>CPU <Meter v={m.cpu}/></p><p>Memory <Meter v={m.ram}/></p>
+    <p>CPU package <em>{thermal?.currentC!=null?num(thermal.currentC,' °C',1):sourceDown?`stale ${num(last?.temp??NaN,' °C',1)}`:'unknown'}</em></p>
+    <p>6h peak / ≥policy <em>{num(thermal?.peakC??NaN,' °C',1)} · {num(thermal?.minutesAbove??NaN,' min')}</em></p>
+    <p>Throttle events 1h <em>{thermal?.throttleEvents1h==null?'unknown':num(thermal.throttleEvents1h)}</em></p>
+    <p>Throttle duration <em>{thermal?.durationAvailable?num(thermal.throttleSeconds1h??NaN,' s',1):'not collected'}</em></p>
+    <p>Fan RPM <em>{thermal?.fanAvailable && Number(m.fan)>0?num(m.fan):'not reported'}</em></p></article>
+    <article><h2>Disk, time, provenance</h2><p>Root free <em>{num(m.freeRoot,'%')}</em></p><p>Root mode <em>{mark(m.readonly,1,'Read/write','Read only')}</em></p>
+    <p>Clock sync <em>{m.clock===1?'Synced':m.clock===0?'Unsynced':'unknown'}</em></p>
+    <p>Clock offset <em>{Number.isFinite(m.clockOffset)?num(m.clockOffset,' s',3):'unknown'}</em></p>
+    <p>Measurements <em>{fleet?.currentMeasurements|| (sourceDown?'stale':'unknown')}</em></p>
+    <p>Provenance <em>{(fleet?.provenance||[]).join(', ')||'snapshot'}</em></p>
+    <p>CPU sensor <em>{thermal?.sensor||'unknown'}{thermal?.packageConflict?` · conflict ${(thermal.alternatePackage||[]).map(row=>`${row.sensor||'package'} ${num(row.value??NaN,' °C',1)}`).join(', ')}`:''}</em></p>
+    {(ops?.maintenance||[]).filter(row=>row.target===focus).map(row=><p key={row.id}>Maintenance <em>{row.state}{row.synthetic?' · SYNTHETIC':''}</em></p>)}
+    </article></>}
    </div>
  }
  case 17:{
@@ -196,8 +221,8 @@ export function Console(){
  }
  default:return <><div className="legend">Prometheus alerts and local findings · {covered} / {hosts.length*5} security checks reporting</div>{issues.length?table(['Source','Host or check','State'],issues.map(([x,y,s])=>[x,y,<Tag s={s}/>])):<h2>No active findings in reporting sources</h2>}</>
  }}
- return <><header><h1><svg width="32" height="30" viewBox="0 0 32 30" fill="none" stroke="currentColor" strokeWidth="3"><path d="M2 27V11l7-6 7 6v16M16 11l7-6 7 6v16M2 19h28"/></svg> GAMEHENDGE</h1><h2>{pages[page]}</h2><button className="quick" onClick={()=>go(0)}>Ops</button><button className="quick" onClick={()=>{inspect('');go(1)}}>Actions</button><button className="quick" onClick={()=>go(5)}>Storage</button><button className="quick" onClick={()=>go(16)}>Hosts</button><button className={'quick '+((ops?.queue.length||issues.length)?'warn':'')} onClick={()=>go(14)}>Alerts {d?(ops?.queue.length??issues.length):'—'}</button><button className="quick menu" aria-expanded={menu} onClick={()=>toggle(!menu)}>{menu?"Close":"All views"}</button><span className={summary==='Data live'?'good':'warn'}>● {summary} {d?age(Math.max(0,now-d.at)):''}</span><time>{formatEasternClock(now)}</time></header>
- <main key={menu?'menu':page}>{menu?<div className="views">{pages.map((name,i)=><button key={name} className={i===page?'active':''} onClick={()=>go(i)}>{name}</button>)}</div>:d&&!d.roles?<article><h2>Console update required</h2><p>The running API lacks host roles. Upgrade the service and refresh this page.</p></article>:d?body():<article><h2>{summary}</h2><p>Waiting for a fresh snapshot · automatic retry</p></article>}</main>
+ return <><header><h1><svg width="32" height="30" viewBox="0 0 32 30" fill="none" stroke="currentColor" strokeWidth="3"><path d="M2 27V11l7-6 7 6v16M16 11l7-6 7 6v16M2 19h28"/></svg> GAMEHENDGE</h1><h2>{pages[page]}</h2><button className="quick" onClick={()=>go(0)}>Ops</button><button className="quick" onClick={()=>{inspect('');go(1)}}>Actions</button><button className="quick" onClick={()=>go(5)}>Storage</button><button className="quick" onClick={()=>go(16)}>Hosts</button><button className={'quick '+(queueTotal?'warn':'')} onClick={()=>{inspect('');go(1)}}>Queue {d?queueTotal:'—'}</button><button className="quick menu" aria-expanded={menu} onClick={()=>toggle(!menu)}>{menu?"Close":"All views"}</button><span className={summary==='Data live'?'good':'warn'}>● {summary} {d?age(Math.max(0,now-(d.lastSuccessfulAt||d.at))):''}</span><time>{formatEasternClock(now)}</time></header>
+ <main key={menu?'menu':page} className={d&&(d.fixtureLabel||sourceDown||offline)?'bannered':''}>{menu?<div className="views">{pages.map((name,i)=><button key={name} className={i===page?'active':''} onClick={()=>go(i)}>{name}</button>)}</div>:d&&!d.roles?<article><h2>Console update required</h2><p>The running API lacks host roles. Upgrade the service and refresh this page.</p></article>:d?<>{(d.fixtureLabel||sourceDown||offline)?<div className="legend warn">{[d.fixtureLabel, sourceDown?'Prometheus unavailable · last-known observations are stale · fleet is not confirmed down':null, offline?'Console API offline · showing last snapshot':null].filter(Boolean).join(' · ')}</div>:null}{body()}</>:<article><h2>{summary}</h2><p>Waiting for a fresh snapshot · automatic retry</p></article>}</main>
  <nav onTouchStart={e=>{const t=e.touches[0];start.current=e.touches.length===1?[t.clientX,t.clientY]:null}}
  onTouchMove={e=>{if(e.touches.length!==1)start.current=null}} onTouchCancel={()=>start.current=null}
  onTouchEnd={e=>{if(!start.current)return;const [x,y]=start.current;start.current=null;const t=e.changedTouches[0],dx=t.clientX-x;if(Math.abs(dx)>Math.max(40,Math.abs(t.clientY-y))){e.preventDefault();rotate(dx>0?-1:1)}}}>

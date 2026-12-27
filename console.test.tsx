@@ -12,7 +12,7 @@ it('renders inventory, storage and circular navigation',async()=>{
  await act(async()=>root.render(<Console/>))
  const click=async(text:string)=>act(async()=>[...div.querySelectorAll('nav button')].find(b=>b.textContent===text)!.click())
  expect(div.textContent).toContain('Operations')
- expect(div.textContent).toMatch(/Waiting for intelligence evaluation|Normal observed operation|Intelligence evaluation failed|Action required|Observed operation/)
+ expect(div.textContent).toMatch(/Waiting for intelligence evaluation|Normal observed operation|Intelligence evaluation failed|Action required|Observed operation|Unique unresolved|Monitoring unavailable/)
  await click('‹')
  expect(div.querySelector('nav')!.textContent).toContain(pages.at(-1))
  await click('›')
@@ -43,7 +43,7 @@ it('excludes stale SSH samples',async()=>{
 })
 
 it.each([
- {stats:{},errors:[],shown:'No recovery reports',hidden:'Incomplete'},
+ {stats:{},errors:[],shown:'Evidence unavailable',hidden:'Incomplete'},
  {stats:{backupAt:1},errors:[],shown:'Overdue',hidden:'Restore test age'},
  {stats:{},errors:['security'],shown:'query failed',hidden:'No recovery reports'}
 ])('distinguishes absent, overdue and failed recovery data: $shown',async({stats,errors,shown,hidden})=>{
@@ -86,6 +86,23 @@ it('averages available hosts, sums rates and bounds session history',async()=>{
  expect(samples).toHaveLength(31)
  expect(samples[0].at).toBe(300)
 })
+it('keeps last snapshot visible when the console API goes offline',async()=>{
+ const stamp=Date.now()/1000
+ const targets=[{host:'alpha',job:'node-exporter',state:'up',stamp,interval:15}]
+ let fail=false
+ vi.stubGlobal('fetch',async()=>{
+  if(fail)throw Error('offline')
+  return {ok:true,json:async()=>({targets,at:stamp,roles:{monitor:'alpha'},stats:{alpha:{cpu:14}},errors:[],alerts:[],power:[],operations:{assessment:'Action required',counts:{total:1,actNow:1,investigate:0,maintenance:0,coverage:0,active:1,recovering:0,unknown:0,critical:0,urgent:1},queue:[],incidents:[],events:[],engine:{state:'ok'}}})}
+ })
+ const div=document.createElement('div'),root=createRoot(div)
+ await act(async()=>root.render(<Console/>))
+ expect(div.textContent).toContain('Unique unresolved')
+ fail=true
+ await act(async()=>{await new Promise(resolve=>setTimeout(resolve,0))})
+ expect(div.textContent).toContain('GAMEHENDGE')
+ await act(async()=>root.unmount())
+})
+
 it('opens all views and keeps host readings separate',async()=>{
  const stamp=Date.now()/1000
  const targets=['alpha','beta'].map(host=>({host,job:'node-exporter',state:'up',stamp,interval:15}))
@@ -300,9 +317,11 @@ it('shows operations queue, evidence and unknown coverage',async()=>{
  const div=document.createElement('div'),root=createRoot(div)
  await act(async()=>root.render(<Console/>))
  expect(div.textContent).toContain('Action required')
+ expect(div.querySelector('header')!.textContent).toContain('Queue 2')
+ expect(div.querySelector('header')!.textContent).not.toContain('Urgent 2')
  expect(div.textContent).toContain('data capacity pressure')
- expect(div.textContent).toContain('Unknown is not healthy')
- expect(div.textContent).toContain('categories do not overlap')
+ expect(div.textContent).toContain('Unique unresolved')
+ expect(div.textContent).toContain('Severity is not added to the unique total')
  expect(div.textContent).toContain('New 1')
  expect(div.textContent).toContain('Resolved 0')
  await act(async()=>[...div.querySelectorAll('.oplist button')].find(b=>b.textContent?.includes('data capacity pressure'))!.click())
