@@ -1,0 +1,332 @@
+"""Labeled synthetic snapshots for preview and regression. Not live infrastructure."""
+
+from copy import deepcopy
+
+SCENARIOS = (
+    "normal",
+    "bertha-planned-maintenance",
+    "prometheus-unavailable",
+    "bertha-recovery-verification",
+    "tela-capacity-snmp-unavailable",
+    "backup-evidence-missing",
+    "fleet-unknown-offline",
+)
+
+
+def _target(host, job, state, now, interval=15):
+    stamp = now if state == "up" else now - 600
+    return {
+        "host": host,
+        "job": job,
+        "state": state,
+        "stamp": stamp,
+        "interval": interval,
+        "seconds": 0.2 if state == "up" else 5.0,
+        "samples": 40 if state == "up" else 0,
+    }
+
+
+def base_snapshot(now=1_798_385_200):
+    hosts = ["bertha", "multibeast", "olesteamy", "mcgrupp", "pi-hole", "pi-ai"]
+    targets = []
+    stats = {}
+    sensors = []
+    for host in hosts:
+        targets.append(_target(host, "node-exporter", "up", now))
+        stats[host] = {
+            "cpu": 22.0,
+            "ram": 41.0,
+            "load": 0.6,
+            "cpus": 4,
+            "boot": 86400,
+            "oom": 0,
+            "readonly": 0,
+            "clock": 1,
+            "clockOffset": 0.002,
+            "nodeTime": now,
+            "fileError": 0,
+            "linkErrors": 0,
+            "temp": 48.0,
+            "iowait": 1.0,
+            "throttle1h": 0,
+            "freeRoot": 42.0,
+            "updates": 0,
+            "reboot": 0,
+        }
+        sensors.append(
+            {
+                "host": host,
+                "chip": "platform_coretemp_0",
+                "sensor": "temp1",
+                "label": "Package id 0",
+                "value": 48.0,
+                "class": "cpu-package",
+                "at": now,
+            }
+        )
+    targets.extend(
+        [
+            _target("bertha", "cadvisor", "up", now),
+            _target("multibeast", "cadvisor", "up", now),
+            _target("multibeast", "homeassistant", "up", now, 60),
+            _target("bertha", "prometheus", "up", now),
+            _target("tela", "qnap", "up", now, 120),
+            _target("bertha", "snmp-exporter", "up", now, 30),
+        ]
+    )
+    stats["bertha"].update({"cpu": 33.4, "temp": 62.0, "throttle1h": 4, "boot": 54 * 86400, "freeRoot": 17.0})
+    sensors[0]["value"] = 62.0
+    stats["nas"] = {"uptime": 100000, "uptimeStamp": now, "retries": 0}
+    stats["home"] = {"available": 40, "entities": 44, "binary": 8}
+    stats["storage"] = {"kioskAt": now - 40, "kioskSmartAt": now - 40}
+    return {
+        "at": now,
+        "release": "0.7.0",
+        "displayTimezone": "America/New_York",
+        "synthetic": True,
+        "scenario": "normal",
+        "fixtureLabel": "SYNTHETIC FIXTURE · not live infrastructure",
+        "roles": {
+            "monitor": "bertha",
+            "automation": "multibeast",
+            "storage": "mcgrupp",
+            "nas": "tela",
+            "secondary": "forbin",
+            "ai": "pi-ai",
+        },
+        "targets": targets,
+        "stats": stats,
+        "stores": [
+            {
+                "host": "tela",
+                "job": "qnap",
+                "kind": "Volume",
+                "name": "tela",
+                "extra": "QNAP 1",
+                "fields": {"size": 10 * 1024**4, "free": int(0.20 * 10 * 1024**4), "state": "Ready"},
+            },
+            {
+                "host": "mcgrupp",
+                "job": "node-exporter",
+                "kind": "Pool",
+                "name": "icculus",
+                "extra": "",
+                "at": now - 40,
+                "fields": {"size": 10 * 1024**4, "free": int(0.30 * 10 * 1024**4), "state": "ONLINE"},
+            },
+            {
+                "host": "bertha",
+                "job": "node-exporter",
+                "kind": "Mount",
+                "name": "/",
+                "extra": "ext4",
+                "fields": {"size": 200 * 1024**3, "available": int(0.40 * 200 * 1024**3), "readonly": 0},
+            },
+        ],
+        "sensors": sensors,
+        "haEntities": [
+            {
+                "host": "multibeast",
+                "entity": "sensor.backup_last_successful_automatic_backup",
+                "available": 1,
+                "updatedAt": now - 60,
+            }
+        ],
+        "history": {
+            "thermal": {"bertha": {"peak": 71.0, "minutesAbove": 0, "excursions": 0, "samples": 120, "latest": 62.0}},
+            "crc": {},
+            "checksum": {},
+        },
+        "alerts": [],
+        "power": [],
+        "errors": [],
+        "maintenanceRegister": [],
+        "expectedOffline": [],
+        "gatus": {
+            "schema": "gamehendge.gatus.v1",
+            "commissioned": False,
+            "fixture": True,
+            "observations": [],
+            "note": "Synthetic fixture. Gatus is not commissioned.",
+        },
+        "inventoryReceipts": {
+            "schema": "gamehendge.inventory.receipt.v1",
+            "fixture": True,
+            "receipts": [],
+        },
+    }
+
+
+def scenario(name, now=1_798_385_200):
+    data = base_snapshot(now)
+    data["scenario"] = name
+    if name == "normal":
+        return data
+    if name == "bertha-planned-maintenance":
+        data["maintenanceRegister"] = [
+            {
+                "id": "maint:bertha:planned",
+                "target": "bertha",
+                "reason": "SYNTHETIC planned cooling inspection",
+                "state": "planned",
+                "expectedStart": now + 3600,
+                "expectedCompletion": now + 7200,
+                "dependencies": ["prometheus", "tela-snmp"],
+                "preObservations": {"cpuTemp": 62.0, "note": "synthetic pre-maintenance"},
+                "recoveryStatus": "not-started",
+                "synthetic": True,
+            }
+        ]
+        data["fixtureLabel"] = "SYNTHETIC · Bertha planned maintenance · not an actual maintenance operation"
+        return data
+    if name == "prometheus-unavailable":
+        data["errors"] = ["targets", "compute", "security"]
+        data["sourceFailure"] = "prometheus"
+        data["degraded"] = True
+        data["lastSuccessfulAt"] = now - 180
+        data["observationAge"] = 180
+        data["lastSuccessfulObservations"] = {
+            host: {"at": now - 180, "cpu": values.get("cpu"), "temp": values.get("temp")}
+            for host, values in data["stats"].items()
+            if isinstance(values, dict) and "cpu" in values
+        }
+        for target in data["targets"]:
+            target["lastKnownState"] = target["state"]
+            target["state"] = "stale"
+        data["maintenanceRegister"] = [
+            {
+                "id": "maint:bertha:active",
+                "target": "bertha",
+                "reason": "SYNTHETIC Bertha maintenance with Prometheus dependency",
+                "state": "active",
+                "expectedStart": now - 600,
+                "actualStart": now - 540,
+                "expectedCompletion": now + 1800,
+                "dependencies": ["prometheus"],
+                "synthetic": True,
+            }
+        ]
+        data["gatus"] = {
+            "schema": "gamehendge.gatus.v1",
+            "commissioned": False,
+            "fixture": True,
+            "observations": [
+                {
+                    "resourceId": "host:olesteamy",
+                    "host": "olesteamy",
+                    "check": "availability",
+                    "status": "unknown",
+                    "observedAt": now - 30,
+                    "provenance": "synthetic-gatus-fixture",
+                    "fixture": True,
+                }
+            ],
+            "note": "Synthetic Gatus fixture. Not live independent monitoring.",
+        }
+        data["fixtureLabel"] = "SYNTHETIC · Prometheus unavailable · fleet is not confirmed down"
+        return data
+    if name == "bertha-recovery-verification":
+        data["stats"]["bertha"]["temp"] = 58.0
+        data["sensors"][0]["value"] = 58.0
+        data["maintenanceRegister"] = [
+            {
+                "id": "maint:bertha:recovery",
+                "target": "bertha",
+                "reason": "SYNTHETIC recovery verification after cooling work",
+                "state": "recovery-verification",
+                "expectedStart": now - 7200,
+                "actualStart": now - 7000,
+                "expectedCompletion": now - 600,
+                "actualCompletion": now - 300,
+                "dependencies": ["prometheus"],
+                "preObservations": {"cpuTemp": 83.0, "peak6h": 100.0},
+                "postObservations": {"cpuTemp": 58.0, "peak6h": 64.0},
+                "recoveryStatus": "in-progress",
+                "synthetic": True,
+            }
+        ]
+        data["fixtureLabel"] = "SYNTHETIC · Bertha recovery verification · not a completed live maintenance"
+        return data
+    if name == "tela-capacity-snmp-unavailable":
+        for target in data["targets"]:
+            if target["job"] == "qnap":
+                target["state"] = "down"
+                target["lastError"] = "snmp timeout"
+                target["error"] = "snmp timeout"
+        data["stores"] = [
+            row for row in data["stores"] if row.get("host") != "tela"
+        ] + [
+            {
+                "host": "bertha",
+                "job": "node-exporter",
+                "kind": "Mount",
+                "name": "/mnt/tela",
+                "extra": "cifs",
+                "fields": {
+                    "size": 10 * 1024**4,
+                    "available": int(0.087 * 10 * 1024**4),
+                    "readonly": 0,
+                },
+            }
+        ]
+        data["fixtureLabel"] = "SYNTHETIC · Tela CIFS capacity pressure with SNMP unavailable"
+        return data
+    if name == "backup-evidence-missing":
+        data["haEntities"] = [
+            {
+                "host": "multibeast",
+                "entity": "sensor.backup_last_successful_automatic_backup",
+                "available": 0,
+                "updatedAt": now - 240000,
+            },
+            {
+                "host": "multibeast",
+                "entity": "sensor.backup_backup_manager_state",
+                "available": 1,
+                "updatedAt": now - 240000,
+            },
+        ]
+        data["fixtureLabel"] = "SYNTHETIC · Backup evidence missing · Home Assistant scrape remains up"
+        return data
+    if name == "fleet-unknown-offline":
+        data["expectedOffline"] = ["pi-ai"]
+        for target in data["targets"]:
+            if target["host"] == "pi-ai":
+                target["state"] = "down"
+            if target["host"] == "pi-hole":
+                target["state"] = "stale"
+                target["stamp"] = now - 400
+        data["inventoryReceipts"] = {
+            "schema": "gamehendge.inventory.receipt.v1",
+            "fixture": True,
+            "receipts": [
+                {
+                    "resourceId": "host:forbin",
+                    "hostId": "forbin",
+                    "hardwareModel": "unknown",
+                    "architecture": "unknown",
+                    "intendedRole": "secondary",
+                    "observedAvailability": "unknown",
+                    "observedAt": now - 90,
+                    "capability": "system.identity",
+                    "capabilityVersion": "0",
+                    "receiptId": "fixture-forbin-unknown",
+                    "verificationStatus": "unverified",
+                    "provenance": "synthetic-butter-fixture",
+                    "fixture": True,
+                    "unsupportedFields": ["serial"],
+                }
+            ],
+        }
+        data["fixtureLabel"] = "SYNTHETIC · Fleet inventory with unknown and intentionally offline hosts"
+        return data
+    raise ValueError(f"Unknown scenario {name}")
+
+
+def policy_overlay(snapshot):
+    overlay = {}
+    if snapshot.get("maintenanceRegister"):
+        overlay["maintenanceRegister"] = deepcopy(snapshot["maintenanceRegister"])
+    if snapshot.get("expectedOffline"):
+        overlay["expectedOffline"] = list(snapshot["expectedOffline"])
+    return overlay

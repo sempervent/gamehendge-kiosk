@@ -54,6 +54,7 @@ DEFAULTS = {
         "skewSeconds": 5,
     },
     "maintenanceWindow": {},
+    "maintenanceRegister": [],
     "expectedOffline": [],
     "criticality": {},
     "disabledRules": [],
@@ -117,6 +118,8 @@ def validate(policy):
     window = policy.get("maintenanceWindow") or {}
     if not isinstance(window, dict):
         raise ValueError("maintenanceWindow must be an object")
+    if not isinstance(policy.get("maintenanceRegister") or [], list):
+        raise ValueError("maintenanceRegister must be a list")
     return policy
 
 

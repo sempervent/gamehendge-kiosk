@@ -1,6 +1,7 @@
 """Dependency-free, loopback-only service for hosts without Docker."""
 
 import json
+import os
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import unquote, urlsplit
 from telemetry import BASE, snapshot
@@ -92,4 +93,4 @@ for path in (BASE / "dist/assets").iterdir():
             "text/css" if path.suffix == ".css" else "text/javascript",
         )
 if __name__ == "__main__":
-    ThreadingHTTPServer(("127.0.0.1", 8787), Handler).serve_forever()
+    ThreadingHTTPServer(("127.0.0.1", int(os.getenv("PORT", "8787"))), Handler).serve_forever()

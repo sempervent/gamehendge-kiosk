@@ -131,3 +131,7 @@ Thermal findings include optional package throttle duration and window percentag
 ## Release 0.6.5
 
 Dashboard timestamps use America/New_York. Clock offset, timezone inventory and Prometheus outages are evaluated without treating missing measurements as recovery. Private policy is loaded through systemd credentials. See [operations](operations.md).
+
+## Release 0.7.0
+
+The rack display distinguishes fleet operating state, operator maintenance, degraded Prometheus mode, unique incident counts, backup evidence and timezone metadata. Isolated preview uses port 8788. Production upgrade and rollback instructions are in [release 0.7.0](release-0.7.0.md).

@@ -46,6 +46,7 @@
     "skewSeconds": 5
   },
   "maintenanceWindow": {},
+  "maintenanceRegister": [],
   "expectedOffline": [],
   "criticality": {
     "storage-example": "high",

@@ -6,9 +6,14 @@ import time
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
+import ops_backup
 import ops_eval
+import ops_fleet
 import ops_forecast
+import ops_gatus
 import ops_incidents
+import ops_inventory
+import ops_maint
 import ops_policy
 import ops_resources
 import ops_rules
@@ -282,8 +287,27 @@ def summarize(incidents, findings, resources, events, engine):
         "engine": engine,
         "assessment": assessment,
         "counts": counts,
-        "queue": rows[:20],
+        "queue": rows,
         "queueTotal": len(rows),
+        "queueSemantics": {
+            "uniqueUnresolved": len(rows),
+            "byAction": {
+                "actNow": counts["actNow"],
+                "investigate": counts["investigate"],
+                "maintenance": counts["maintenance"],
+                "coverage": counts["coverage"],
+            },
+            "byState": {
+                "active": counts["active"],
+                "recovering": counts["recovering"],
+                "unknown": counts["unknown"],
+            },
+            "bySeverity": {
+                "critical": counts["critical"],
+                "urgent": counts["urgent"],
+            },
+            "note": "Action categories partition the unique unresolved set. Severity and state counts describe that same set and are not additional incidents.",
+        },
         "incidents": incidents,
         "resources": resources,
         "events": events,
@@ -294,6 +318,7 @@ def summarize(incidents, findings, resources, events, engine):
             "Missing telemetry is not treated as healthy.",
             "Absence of a finding is not evidence of recovery.",
             "Queryable Prometheus history currently supports about one day, not 7-day or 30-day forecasts.",
+            "Action totals count unique incidents. Severity counts are not added to that total.",
         ],
         "reconciliation": _reconciliation(incidents, rows, engine.get("evaluatedAt")),
     }
@@ -350,11 +375,144 @@ def _reconciliation(incidents, queue, now):
     }
 
 
+def _backup_visibility(snapshot, policy):
+    now = snapshot.get("at") or time.time()
+    freshness = policy["freshness"]["collectorSeconds"]
+    hosts = []
+    for target in snapshot.get("targets") or []:
+        if target.get("job") != "node-exporter":
+            continue
+        host = target.get("host")
+        if host in hosts:
+            continue
+        hosts.append(host)
+    rows = []
+    for host in hosts:
+        classified = ops_backup.classify_host(
+            (snapshot.get("stats") or {}).get(host) or {}, now, freshness
+        )
+        classified["host"] = host
+        rows.append(classified)
+    ha_target = next(
+        (
+            target
+            for target in snapshot.get("targets") or []
+            if target.get("job") == "homeassistant"
+        ),
+        None,
+    )
+    home = ops_backup.classify_home_assistant(
+        snapshot.get("haEntities") or [],
+        bool(ha_target and ha_target.get("state") == "up" and not snapshot.get("sourceFailure")),
+    )
+    covered = sum(1 for row in rows if row["state"] in ("completed", "integrity-verified", "restore-tested"))
+    restore = sum(1 for row in rows if row["state"] == "restore-tested")
+    return {
+        "schema": "gamehendge.backup.v1",
+        "hosts": rows,
+        "homeAssistant": home,
+        "backupEvidence": f"{covered} of {len(rows)}",
+        "restoreVerification": f"{restore} of {len(rows)}",
+        "checksumProvesRestore": False,
+    }
+
+
+def _thermal_visibility(snapshot, policy, maintenance):
+    warning = policy["compute"]["temperatureWarning"]
+    recover = policy["compute"].get("temperatureRecover", max(warning - 5, 0))
+    history = (snapshot.get("history") or {}).get("thermal") or {}
+    rows = []
+    hosts = []
+    for sensor in snapshot.get("sensors") or []:
+        host = sensor.get("host")
+        if host and host not in hosts:
+            hosts.append(host)
+    for host in hosts:
+        sensors = [
+            row
+            for row in snapshot.get("sensors") or []
+            if row.get("host") == host and ops_eval.valid_temperature(row.get("value"))
+        ]
+        classified = []
+        for row in sensors:
+            kind = row.get("class") or ops_eval.classify_sensor(
+                row.get("chip"), row.get("sensor"), row.get("label")
+            )
+            classified.append({**row, "class": kind})
+        current, package = ops_rules._cpu_temperature(classified)
+        alternates = []
+        if current:
+            for row in package or []:
+                if row is current:
+                    continue
+                if abs(float(row["value"]) - float(current["value"])) >= 5:
+                    alternates.append(
+                        {
+                            "sensor": row.get("label") or row.get("sensor"),
+                            "value": row.get("value"),
+                        }
+                    )
+        stats = (snapshot.get("stats") or {}).get(host) or {}
+        hist = history.get(host) or {}
+        throttle = stats.get("throttle1h")
+        duration = stats.get("throttleSeconds1h")
+        duration_at = stats.get("throttleDurationAt")
+        now = snapshot.get("at") or 0
+        freshness = policy["freshness"]["collectorSeconds"]
+        maint = ops_maint.record_for_target(maintenance, host)
+        stale = bool(snapshot.get("degraded") or snapshot.get("sourceFailure"))
+        rows.append(
+            {
+                "host": host,
+                "currentC": None if current is None or stale else current.get("value"),
+                "sensor": None if current is None else current.get("label") or current.get("sensor"),
+                "packageConflict": bool(alternates) and not stale,
+                "alternatePackage": [] if stale else alternates,
+                "peakC": hist.get("peak"),
+                "minutesAbove": hist.get("minutesAbove"),
+                "cpu": None if stale else stats.get("cpu"),
+                "throttleEvents1h": None if throttle is None or (isinstance(throttle, (int, float)) and throttle < 0) else throttle,
+                "throttleReset": isinstance(throttle, (int, float)) and throttle < 0,
+                "throttleSeconds1h": duration
+                if duration is not None and duration_at and now - duration_at <= freshness
+                else None,
+                "durationAvailable": bool(
+                    duration is not None and duration_at and now - duration_at <= freshness
+                ),
+                "fanRpm": stats.get("fan"),
+                "fanAvailable": stats.get("fan") is not None,
+                "freshness": "stale" if stale else "fresh" if current else "unknown",
+                "warningC": warning,
+                "recoverC": recover,
+                "preMaintenance": (maint or {}).get("preObservations") or {},
+                "postMaintenance": (maint or {}).get("postObservations") or {},
+                "note": "Throttle duration percentage is not measured performance loss.",
+            }
+        )
+    return {"schema": "gamehendge.thermal.v1", "hosts": rows}
+
+
 def evaluate(snapshot, persist=True, db=None):
     started = time.time()
     engine = {"state": "ok", "evaluatedAt": started, "error": None}
     try:
         policy = ops_policy.load()
+        if snapshot.get("maintenanceRegister"):
+            policy = {
+                **policy,
+                "maintenanceRegister": list(policy.get("maintenanceRegister") or [])
+                + list(snapshot.get("maintenanceRegister") or []),
+            }
+        if snapshot.get("expectedOffline"):
+            policy = {
+                **policy,
+                "expectedOffline": list(
+                    dict.fromkeys(
+                        list(policy.get("expectedOffline") or [])
+                        + list(snapshot.get("expectedOffline") or [])
+                    )
+                ),
+            }
         forecast = forecasts(snapshot, policy)
         hist = snapshot.get("history") or history(snapshot, policy)
         snapshot = {**snapshot, "history": hist}
@@ -366,6 +524,20 @@ def evaluate(snapshot, persist=True, db=None):
         findings = ops_rules.evaluate(snapshot, policy, forecast, previous)
         findings = attach_runbooks(findings)
         resources = ops_resources.inventory(snapshot, policy)
+        maintenance = ops_maint.load_register(policy, snapshot.get("at"))
+        fleet = ops_fleet.fleet_state(snapshot, policy, maintenance, snapshot.get("at"))
+        gatus = (
+            ops_gatus.validate(snapshot["gatus"])
+            if snapshot.get("gatus")
+            else ops_gatus.load()
+        )
+        inventory = (
+            ops_inventory.load_payload(snapshot["inventoryReceipts"])
+            if snapshot.get("inventoryReceipts")
+            else ops_inventory.load()
+        )
+        backup = _backup_visibility(snapshot, policy)
+        thermal = _thermal_visibility(snapshot, policy, maintenance)
         if persist:
             incidents, events = ops_incidents.reconcile(
                 findings,
@@ -379,7 +551,28 @@ def evaluate(snapshot, persist=True, db=None):
         engine["durationMs"] = round((time.time() - started) * 1000, 1)
         engine["findingCount"] = len(findings)
         engine["evaluationCount"] = len(findings)
-        return summarize(incidents, findings, resources, events, engine)
+        result = summarize(incidents, findings, resources, events, engine)
+        result["fleet"] = fleet
+        result["maintenance"] = ops_maint.public_view(maintenance)
+        result["backup"] = backup
+        result["thermal"] = thermal
+        result["gatus"] = gatus
+        result["inventory"] = inventory
+        result["degraded"] = bool(snapshot.get("degraded") or snapshot.get("sourceFailure"))
+        result["sourceFailure"] = snapshot.get("sourceFailure")
+        result["lastSuccessfulAt"] = snapshot.get("lastSuccessfulAt")
+        result["synthetic"] = bool(snapshot.get("synthetic"))
+        result["fixtureLabel"] = snapshot.get("fixtureLabel")
+        result["scenario"] = snapshot.get("scenario")
+        if snapshot.get("degraded") or snapshot.get("sourceFailure"):
+            result["limitations"] = list(result.get("limitations") or []) + [
+                "Prometheus is unavailable. Current measurements are unknown or stale.",
+                "Last successful observations remain visible with their age.",
+                "The fleet is not marked confirmed down from a monitoring-source failure.",
+            ]
+            if result.get("assessment") == "Normal observed operation":
+                result["assessment"] = "Monitoring unavailable"
+        return result
     except Exception as error:
         logging.warning("operations engine failed: %s", error)
         engine.update(
