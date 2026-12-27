@@ -1,6 +1,6 @@
 # Operational intelligence
 
-Release 0.6.3 keeps operational findings tied to live telemetry. The console still reads Prometheus. It interprets those measurements as explicit rule evaluations, persistent incidents, evidence and recommended operator actions.
+Release 0.6.4 keeps operational findings tied to live telemetry. Thermal incidents include package throttle duration when that optional collector is present. Duration is not treated as lost throughput. The console still reads Prometheus. It interprets those measurements as explicit rule evaluations, persistent incidents, evidence and recommended operator actions.
 
 The engine does not execute remediation. It does not call an external model. Missing telemetry stays unknown.
 

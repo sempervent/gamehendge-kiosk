@@ -48,6 +48,10 @@ groups = {
         temp="max by(host)(node_hwmon_temp_celsius" + node + ")",
         iowait='100 * avg by(host)(rate(node_cpu_seconds_total{job="node-exporter",mode="iowait"}[2m]))',
         throttle1h="sum by(host)(increase(node_cpu_package_throttles_total" + node + "[1h]))",
+        throttleSeconds1h="sum by(host)(increase(gamehendge_cpu_package_throttle_seconds_total" + node + "[1h]))",
+        throttleMaxSeconds="max by(host)(gamehendge_cpu_package_throttle_max_seconds" + node + ")",
+        throttleDurationAt="max by(host)(gamehendge_cpu_throttle_collected_seconds" + node + ")",
+        freq="avg by(host)(node_cpu_scaling_frequency_hertz" + node + ")",
         fan="max by(host)(node_hwmon_fan_rpm" + node + ")",
     ),
     "network": {
@@ -71,7 +75,7 @@ groups = {
         inferenceUp="max by(host)(gamehendge_inference_up" + node + ")",
         inferenceInventory="max by(host)(gamehendge_inference_inventory_up" + node + ")",
         inferenceModels="max by(host)(gamehendge_inference_models" + node + ")",
-        inferenceAccelerator="max by(host)(gamehendge_inference_accelerator_health" + node + ")",
+        inferenceAccelerator="max by(host)(gamehendge_inference_accelerator_established" + node + ")",
         inferenceAt="max by(host)(gamehendge_inference_collected_seconds" + node + ")",
     ),
     "resilience": dict(
@@ -228,7 +232,7 @@ def assemble(results, now):
     return dict(
         stores=items,
         at=now,
-        release="0.6.3",
+        release="0.6.4",
         zfsSource=os.getenv("ZFS_TIMESTAMP_SOURCE", "auto"),
         roles=roles,
         targets=targets,

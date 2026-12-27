@@ -2,7 +2,7 @@
 
 ## Deploy and verify
 
-From an existing native clone, run git pull --ff-only, then sudo bash manage.sh upgrade. This preserves your current launcher and reads the private .env in the checkout. Reload Chromium. The legacy /healthz console field stays at 0.1.0 for older startup scripts. Use /api/status for the application release. Release 0.6.3 also exposes /api/operations. Incident history is stored in the systemd state directory and is preserved across application upgrades.
+From an existing native clone, run git pull --ff-only, then sudo bash manage.sh upgrade. This preserves your current launcher and reads the private .env in the checkout. Reload Chromium. The legacy /healthz console field stays at 0.1.0 for older startup scripts. Use /api/status for the application release. Release 0.6.4 also exposes /api/operations. Incident history is stored in the systemd state directory and is preserved across application upgrades.
 
 Optional private policy belongs in ops-policy.json or OPS_POLICY. Copy ops-policy.example.json and keep the private file out of git. The native service uses DynamicUser, so the installed policy must be readable by that service user. `manage.sh` installs it mode 644. `.env` remains mode 600 because systemd reads it before dropping privileges.
 
@@ -77,6 +77,23 @@ Rules cover SSH bursts, stale SSH evidence, textfile errors, read-only root, and
 
 Inspect the actual exporter directory and storage timer. Compare both embedded time values against time() in Prometheus. Do not use scrape time as proof of collection. If one combined file owns both ZFS and SMART, set ZFS_TIMESTAMP_SOURCE=combined in the private .env before upgrading. If a separate ZFS job owns pool data choose dedicated. Auto prefers the dedicated timestamp when present. A truly stale source must be repaired at the writer. The console suppresses storage values after 15 minutes. Dataset availability and raw pool free space can differ.
 
+## Optional thermal throttle duration
+
+Node Exporter reports throttle event counts. Kernel duration counters are collected only by the optional helper. Review `monitoring/thermal_throttle.py` and `monitoring/install_thermal.sh` first. The helper reads sysfs, publishes package counters once, and does not clear kernel counters. Duration is time spent throttled, not lost computational throughput.
+
+    sudo bash monitoring/install_thermal.sh
+    systemctl list-timers gamehendge-thermal.timer
+
+The host exporter must already expose a textfile directory. A containerized exporter with no textfile mount cannot ingest these metrics until that directory exists.
+
+Verify:
+
+    gamehendge_cpu_package_throttle_seconds_total
+    gamehendge_cpu_package_throttle_max_seconds
+    time() - gamehendge_cpu_throttle_collected_seconds
+
+To retire the timer, run `sudo bash monitoring/install_thermal.sh remove`.
+
 ## Optional inference collection
 
 Install only on the AI host after reviewing `monitoring/inference.py` and `monitoring/install_inference.sh`. The collector probes `/api/tags` and `/api/version` with a short timeout. It records HTTP reachability and model inventory separately. It does not run a generation benchmark and it does not treat HTTP success as accelerator health.
@@ -89,10 +106,10 @@ Verify:
     gamehendge_inference_up
     gamehendge_inference_inventory_up
     gamehendge_inference_models
-    gamehendge_inference_accelerator_health
+    gamehendge_inference_accelerator_established
     time() - gamehendge_inference_collected_seconds
 
-`gamehendge_inference_accelerator_health` remains 0 until a separate approved probe establishes accelerator health. To retire the timer, run `sudo bash monitoring/install_inference.sh remove`.
+`gamehendge_inference_accelerator_established` remains 0 until a separate approved probe establishes accelerator health. HTTP success is not accelerator failure. To retire the timer, run `sudo bash monitoring/install_inference.sh remove`.
 
 ## Further coverage
 

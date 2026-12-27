@@ -125,6 +125,44 @@ def test_textfile_dir_prefers_explicit_exporter_flag(tmp_path):
     assert discover(proc=proc, default=str(tmp_path / "missing")) == str(explicit)
 
 
+def test_thermal_throttle_collector_deduplicates_package_counters(tmp_path):
+    from monitoring.thermal_throttle import collect, publish
+
+    root = tmp_path / "cpu"
+    for cpu, core in (("cpu0", "0"), ("cpu1", "0"), ("cpu2", "1"), ("cpu3", "1")):
+        base = root / cpu
+        (base / "topology").mkdir(parents=True)
+        (base / "thermal_throttle").mkdir()
+        (base / "topology" / "physical_package_id").write_text("0\n")
+        (base / "topology" / "core_id").write_text(core + "\n")
+        (base / "thermal_throttle" / "package_throttle_count").write_text("10\n")
+        (base / "thermal_throttle" / "package_throttle_total_time_ms").write_text("2500\n")
+        (base / "thermal_throttle" / "package_throttle_max_time_ms").write_text("272\n")
+        (base / "thermal_throttle" / "core_throttle_count").write_text("4\n")
+        (base / "thermal_throttle" / "core_throttle_total_time_ms").write_text("800\n")
+        (base / "thermal_throttle" / "core_throttle_max_time_ms").write_text("200\n")
+    metrics = collect(root)
+    package_counts = [
+        row for row in metrics if row[0] == "gamehendge_cpu_package_throttles_total"
+    ]
+    core_durations = [
+        row for row in metrics if row[0] == "gamehendge_cpu_core_throttle_seconds_total"
+    ]
+    assert len(package_counts) == 1
+    assert package_counts[0][2] == 10
+    assert len(core_durations) == 2
+    duration = next(
+        row for row in metrics if row[0] == "gamehendge_cpu_package_throttle_seconds_total"
+    )
+    assert duration[2] == 2.5
+    out = tmp_path / "textfile"
+    out.mkdir()
+    publish(out, metrics)
+    text = (out / "gamehendge_thermal_throttle.prom").read_text()
+    assert "not lost computational throughput" in text
+    assert text.count("gamehendge_cpu_package_throttles_total{") == 1
+
+
 def test_inference_collector_separates_inventory_from_accelerator(tmp_path):
     import json
     import threading
@@ -159,11 +197,13 @@ def test_inference_collector_separates_inventory_from_accelerator(tmp_path):
     assert metrics["gamehendge_inference_up"] == 1
     assert metrics["gamehendge_inference_inventory_up"] == 1
     assert metrics["gamehendge_inference_models"] == 2
-    assert metrics["gamehendge_inference_accelerator_health"] == 0
+    assert metrics["gamehendge_inference_accelerator_established"] == 0
+    assert "gamehendge_inference_accelerator_health" not in metrics
     publish(tmp_path, metrics)
     text = (tmp_path / "gamehendge_inference.prom").read_text()
     assert "gamehendge_inference_models 2" in text
     assert "accelerator health" in text
+    assert "gamehendge_inference_accelerator_health" not in text
 
 
 def test_filter_hosts():

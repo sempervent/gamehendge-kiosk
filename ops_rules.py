@@ -484,6 +484,10 @@ def evaluate(snapshot, policy, forecasts=None, previous=None):
         ram_used = _num(values.get("ram"))
         iowait = _num(values.get("iowait"))
         throttle = _num(values.get("throttle1h"))
+        throttle_seconds = _num(values.get("throttleSeconds1h"))
+        throttle_max = _num(values.get("throttleMaxSeconds"))
+        throttle_duration_at = _num(values.get("throttleDurationAt"))
+        freq = _num(values.get("freq"))
         fan = _num(values.get("fan"))
         sensors = _host_sensors(snapshot, host)
         cpu_sensor, cpu_sensors = _cpu_temperature(sensors)
@@ -768,10 +772,34 @@ def evaluate(snapshot, policy, forecasts=None, previous=None):
                     evidence.append(
                         "Throttle increase uses the package counter, not duplicated per-core copies."
                     )
+                if (
+                    throttle_seconds is not None
+                    and throttle_duration_at
+                    and now - throttle_duration_at <= freshness
+                ):
+                    percent = 100.0 * throttle_seconds / 3600.0
+                    evidence.append(
+                        f"Package throttle duration 1h {throttle_seconds:.1f}s ({percent:.2f}% of the observation window)"
+                    )
+                    evidence.append(
+                        "Throttle duration is time spent throttled, not lost computational throughput."
+                    )
+                    if throttle_max is not None:
+                        evidence.append(
+                            f"Longest recorded package throttle event {throttle_max:.3f}s"
+                        )
+                else:
+                    evidence.append(
+                        "Package throttle duration is not currently collected."
+                    )
+                if freq is not None:
+                    evidence.append(f"Average CPU frequency {freq / 1e6:.0f} MHz")
                 if fan is not None:
                     evidence.append(f"Fan RPM {fan:.0f}")
                 else:
-                    evidence.append("Fan RPM is not reported for this host.")
+                    evidence.append(
+                        "Fan RPM is not reported for this host. Absent fan telemetry is not proof of fan failure."
+                    )
                 if hist:
                     evidence.append(
                         f"6h peak {hist.get('peak', temp):.1f} C, {hist.get('minutesAbove', 0):.0f} min >= {thermal_warn} C, {hist.get('excursions', 0)} excursions"
@@ -785,6 +813,13 @@ def evaluate(snapshot, policy, forecasts=None, previous=None):
                     "load": load,
                     "iowait": iowait,
                     "throttle1h": throttle,
+                    "throttleSeconds1h": throttle_seconds,
+                    "throttlePercent1h": (
+                        100.0 * throttle_seconds / 3600.0
+                        if throttle_seconds is not None
+                        else None
+                    ),
+                    "freq": freq,
                 }
                 if temp >= thermal_warn:
                     add(
@@ -2289,10 +2324,10 @@ def evaluate(snapshot, policy, forecasts=None, previous=None):
             elif inference_inventory == 0:
                 evidence.append("HTTP service responded, but model inventory was not established.")
             if inference_accelerator == 1:
-                evidence.append("Accelerator health metric is present.")
+                evidence.append("Accelerator health probe is established.")
             else:
                 evidence.append(
-                    "Accelerator health is not established by HTTP reachability alone."
+                    "Accelerator health remains unknown. HTTP reachability is not accelerator failure."
                 )
             add(
                 evaluation(

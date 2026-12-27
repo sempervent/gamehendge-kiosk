@@ -798,6 +798,26 @@ def test_thermal_throttle_uses_package_counter_semantics():
     temp = next(row for row in findings if row["ruleId"] == "GH.HOST.TEMP" and row["host"] == "monitor-example")
     assert "package counter" in " ".join(temp["evidence"])
     assert "duplicated per-core" in " ".join(temp["evidence"])
+    assert "duration is not currently collected" in " ".join(temp["evidence"])
+    assert "not proof of fan failure" in " ".join(temp["evidence"])
+
+
+def test_thermal_duration_evidence_uses_window_percentage():
+    data = snapshot()
+    data["sensors"][0]["value"] = 91
+    data["stats"]["monitor-example"]["throttleSeconds1h"] = 180
+    data["stats"]["monitor-example"]["throttleMaxSeconds"] = 0.272
+    data["stats"]["monitor-example"]["throttleDurationAt"] = 1990
+    data["stats"]["monitor-example"]["freq"] = 2.1e9
+    findings = ops_rules.evaluate(data, policy())
+    temp = next(row for row in findings if row["ruleId"] == "GH.HOST.TEMP" and row["host"] == "monitor-example")
+    text = " ".join(temp["evidence"])
+    assert "180.0s (5.00% of the observation window)" in text
+    assert "not lost computational throughput" in text
+    assert "0.272s" in text
+    hist = next(row for row in findings if row["ruleId"] == "GH.HOST.TEMP.HIST")
+    assert "Package throttle duration 1h" in " ".join(hist["evidence"])
+    assert sum(1 for row in findings if row["ruleId"] == "GH.HOST.TEMP" and row["host"] == "monitor-example") == 1
 
 
 def test_inference_coverage_does_not_claim_accelerator_health():
@@ -814,7 +834,7 @@ def test_inference_coverage_does_not_claim_accelerator_health():
     text = " ".join(coverage["evidence"] + coverage.get("limitations", []))
     assert coverage["outcome"] == "Normal"
     assert "5 models" in text
-    assert "Accelerator health is not established" in text
+    assert "Accelerator health remains unknown" in text
     assert "successful inference" in text
 
 
