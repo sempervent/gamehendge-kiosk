@@ -96,8 +96,9 @@ def test_unreadable_policy_raises_clear_error(tmp_path):
 
 def test_manage_installs_readable_policy():
     text = (Path(__file__).resolve().parent / "manage.sh").read_text()
-    assert "install -m 644 ops-policy.json" in text
-    assert "install -m 600 ops-policy.json" not in text
+    unit = (Path(__file__).resolve().parent / "gamehendge-console.service").read_text()
+    assert "install -m 600 ops-policy.json" in text
+    assert "LoadCredential=ops-policy.json:" in unit
 
 
 def test_capacity_uses_percent_and_free_bytes():
@@ -872,6 +873,159 @@ def test_manual_completion_does_not_hide_thermal_recurrence():
     hist = next(row for row in findings if row["ruleId"] == "GH.HOST.TEMP.HIST" and row["host"] == "monitor-example")
     assert hist["outcome"] == "Violating"
     assert "remain evaluated from telemetry" in " ".join(hist["evidence"])
+
+
+def test_utc_persistence_and_eastern_presentation():
+    import ops_time
+
+    winter = 1768496400  # 2026-01-15 17:00:00 UTC
+    summer = 1784131200  # 2026-07-15 16:00:00 UTC
+    assert ops_time.utc_datetime(winter).tzinfo is not None
+    assert ops_time.format_eastern(winter).endswith("UTC-05:00")
+    assert "12:00:00" in ops_time.format_eastern(winter)
+    assert ops_time.format_eastern(summer).endswith("UTC-04:00")
+    assert ops_time.eastern_offset_hours(winter) == -5
+    assert ops_time.eastern_offset_hours(summer) == -4
+    spring = 1772953200  # 2026-03-08 07:00:00 UTC = 03:00 EDT
+    assert "03:00:00" in ops_time.format_eastern(spring)
+    assert ops_time.eastern_offset_hours(spring) == -4
+    autumn_edt = 1793511000  # 2026-11-01 05:30:00 UTC = 01:30 EDT
+    autumn_est = 1793514600  # 2026-11-01 06:30:00 UTC = 01:30 EST
+    assert "01:30:00" in ops_time.format_eastern(autumn_edt)
+    assert ops_time.format_eastern(autumn_edt).endswith("UTC-04:00")
+    assert "01:30:00" in ops_time.format_eastern(autumn_est)
+    assert ops_time.format_eastern(autumn_est).endswith("UTC-05:00")
+
+
+def test_missing_sync_metrics_are_not_healthy():
+    data = snapshot()
+    data["stats"]["monitor-example"].pop("clock")
+    findings = ops_rules.evaluate(data, policy())
+    clock = next(row for row in findings if row["ruleId"] == "GH.HOST.CLOCK" and row["host"] == "monitor-example")
+    assert clock["outcome"] == "Indeterminate"
+    assert "not a synchronized clock" in " ".join(clock["evidence"])
+    offset = next(row for row in findings if row["ruleId"] == "GH.HOST.CLOCK.OFFSET" and row["host"] == "monitor-example")
+    assert offset["outcome"] == "Indeterminate"
+
+
+def test_sustained_clock_offset_uses_policy_thresholds():
+    data = snapshot()
+    data["stats"]["monitor-example"]["clockOffset"] = 1.5
+    findings = ops_rules.evaluate(data, policy())
+    offset = next(row for row in findings if row["ruleId"] == "GH.HOST.CLOCK.OFFSET" and row["host"] == "monitor-example")
+    assert offset["outcome"] == "Violating"
+    assert offset["severity"] == "P3"
+    assert offset["persistRequired"] is True
+    assert "timezone difference is not clock drift" in " ".join(offset["evidence"])
+
+
+def test_future_collector_timestamp_is_not_fresh_success():
+    data = snapshot()
+    data["stats"]["monitor-example"]["authAt"] = 2100
+    data["stats"]["monitor-example"]["authFails"] = 0
+    findings = ops_rules.evaluate(data, policy())
+    future = next(row for row in findings if row["ruleId"] == "GH.MON.FUTURE")
+    assert future["outcome"] == "Violating"
+    assert "not treated as fresh success" in " ".join(future["evidence"])
+
+
+def test_prometheus_outage_does_not_claim_infrastructure_failure():
+    data = snapshot(errors=["targets", "compute"], targets=[
+        {"host": "monitor-example", "job": "node-exporter", "state": "missing", "stamp": 0, "interval": 15},
+        {"host": "storage-example", "job": "node-exporter", "state": "missing", "stamp": 0, "interval": 15},
+    ])
+    findings = ops_rules.evaluate(data, policy())
+    promo = next(row for row in findings if row["ruleId"] == "GH.MON.PROM")
+    text = " ".join(promo["evidence"])
+    assert "not proof that monitored infrastructure failed" in text
+    assert "remain unresolved" in text
+    assert not any(row["ruleId"] == "GH.MON.TARGET" and row["outcome"] == "Violating" for row in findings)
+
+
+def test_planned_maintenance_window_requires_operator_bounds():
+    cfg = policy()
+    cfg["maintenanceWindow"] = {"start": 1900, "end": 2100, "resource": "monitor-example"}
+    data = snapshot(errors=["targets"], targets=[
+        {"host": "monitor-example", "job": "node-exporter", "state": "missing", "stamp": 0, "interval": 15},
+    ])
+    findings = ops_rules.evaluate(data, cfg)
+    planned = next(row for row in findings if row["ruleId"] == "GH.MON.MAINT")
+    assert "maintenance window is active" in " ".join(planned["evidence"])
+    findings = ops_rules.evaluate(data, policy())
+    assert not any(row["ruleId"] == "GH.MON.MAINT" for row in findings)
+
+
+def test_timezone_unverified_is_not_clock_drift():
+    findings = ops_rules.evaluate(snapshot(), policy())
+    zone = next(row for row in findings if row["ruleId"] == "GH.HOST.TIMEZONE" and row["host"] == "monitor-example")
+    assert zone["outcome"] == "Violating"
+    assert zone["queue"] == "Improve monitoring"
+    assert "UTC system clock can still be synchronized" in " ".join(zone["evidence"])
+    assert "not clock drift" in " ".join(zone["evidence"])
+
+
+def test_clock_discontinuity_is_not_timezone_difference():
+    data = snapshot()
+    data["stats"]["monitor-example"]["nodeTime"] = 1900
+    findings = ops_rules.evaluate(data, policy())
+    skew = next(row for row in findings if row["ruleId"] == "GH.HOST.CLOCK.SKEW" and row["host"] == "monitor-example")
+    text = " ".join(skew["evidence"])
+    assert skew["outcome"] == "Violating"
+    assert "UTC sample time" in text
+    assert "clock discontinuity" in text
+    assert "timezone" not in skew["title"].lower()
+
+
+def test_cross_host_timestamps_share_eastern_presentation():
+    import ops_time
+
+    event = 1768496400
+    left = ops_time.format_eastern(event)
+    right = ops_time.format_eastern(event)
+    assert left == right
+    assert left.endswith("UTC-05:00")
+    assert ops_time.utc_datetime(event).timestamp() == event
+
+
+def test_monitoring_recovery_does_not_falsely_resolve_incidents(tmp_path):
+    db = tmp_path / "incidents.sqlite"
+    hot = {
+        "ruleId": "GH.HOST.TEMP",
+        "resourceId": "host:monitor-example",
+        "title": "CPU temperature 91 C",
+        "severity": "P3",
+        "outcome": "Violating",
+        "persistRequired": False,
+        "evidence": ["CPU package 91 C"],
+    }
+    ops_incidents.reconcile([hot], 1000, db, lifecycle=_life())
+    missing = {**hot, "outcome": "Stale", "state": "Unknown", "evidence": ["Monitoring unavailable"]}
+    incidents, _ = ops_incidents.reconcile([missing], 1100, db, lifecycle=_life())
+    row = next(item for item in incidents if item["ruleId"] == "GH.HOST.TEMP")
+    assert row["state"] == "Unknown"
+    recovered = {**hot, "outcome": "Violating", "evidence": ["CPU package 91 C"]}
+    incidents, _ = ops_incidents.reconcile([recovered], 1200, db, lifecycle=_life())
+    row = next(item for item in incidents if item["ruleId"] == "GH.HOST.TEMP")
+    assert row["state"] == "Active"
+    assert row["firstObserved"] == 1000
+    resolved = [item for item in incidents if item.get("state") == "Resolved"]
+    assert not any(item["ruleId"] == "GH.HOST.TEMP" for item in resolved)
+
+
+def test_thermal_counter_reset_does_not_use_cumulative_duration():
+    data = snapshot()
+    data["sensors"][0]["value"] = 91
+    data["stats"]["monitor-example"]["throttleSeconds1h"] = 12
+    data["stats"]["monitor-example"]["throttleDurationAt"] = 1990
+    findings = ops_rules.evaluate(data, policy())
+    temp = next(row for row in findings if row["ruleId"] == "GH.HOST.TEMP" and row["host"] == "monitor-example")
+    text = " ".join(temp["evidence"])
+    assert "12.0s" in text
+    assert "0.33%" in text
+    data["stats"]["monitor-example"].pop("throttleDurationAt")
+    findings = ops_rules.evaluate(data, policy())
+    temp = next(row for row in findings if row["ruleId"] == "GH.HOST.TEMP" and row["host"] == "monitor-example")
+    assert "duration is not currently collected" in " ".join(temp["evidence"])
 
 
 def test_reconciliation_evidence_on_resolution(tmp_path):

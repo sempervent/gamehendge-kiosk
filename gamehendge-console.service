@@ -4,6 +4,7 @@ After=network.target
 [Service]
 DynamicUser=yes
 EnvironmentFile=/opt/gamehendge-console/.env
+LoadCredential=ops-policy.json:/opt/gamehendge-console/ops-policy.json
 ExecStart=/usr/bin/python3 -B /opt/gamehendge-console/local.py
 Restart=always
 RestartSec=5

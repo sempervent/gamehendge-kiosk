@@ -715,15 +715,20 @@
         "host"
       ],
       "rules": [
-        "GH.HOST.CLOCK"
+        "GH.HOST.CLOCK",
+        "GH.HOST.CLOCK.OFFSET",
+        "GH.HOST.CLOCK.SKEW",
+        "GH.MON.FUTURE"
       ],
-      "description": "Host clock is unsynchronized.",
+      "description": "Host clock is unsynchronized, offset, or producing future timestamps.",
       "privileges": "operator",
       "risk": "read-only",
       "diagnostics": [
-        "Check time synchronization on {host}."
+        "Check time synchronization on {host}.",
+        "Compare timedatectl, the active NTP service and kernel offset.",
+        "Do not force a clock step unless separately authorized."
       ],
-      "verification": "Clock sync status returns to healthy.",
+      "verification": "Clock sync status returns to healthy and offset remains within policy.",
       "escalation": "Certificate or log correlation is affected.",
       "references": [
         "Security view"
@@ -736,6 +741,71 @@
       "sideEffects": "Diagnostic steps make no change.",
       "backups": "Confirm backup readiness before any later maintenance.",
       "maintenance": "Required only if a later change is approved.",
+      "rollback": "No change is made by the diagnostic steps.",
+      "effort": "10-30 minutes"
+    },
+    {
+      "id": "RB.HOST.TIMEZONE",
+      "title": "Timezone policy",
+      "resourceTypes": [
+        "host"
+      ],
+      "rules": [
+        "GH.HOST.TIMEZONE"
+      ],
+      "description": "Host timezone is unverified or inconsistent with America/New_York.",
+      "privileges": "operator",
+      "risk": "read-only",
+      "diagnostics": [
+        "Read the host timezone identifier.",
+        "Distinguish timezone configuration from clock synchronization."
+      ],
+      "verification": "Timezone inventory reports America/New_York.",
+      "escalation": "Operator-facing timestamps disagree across clients.",
+      "references": [
+        "Operations"
+      ],
+      "preconditions": [
+        "Host is reachable for read-only inspection"
+      ],
+      "interpretation": "A UTC timezone is not proof of clock drift.",
+      "remediation": "Use the platform timezone mechanism. Do not hardcode a fixed offset.",
+      "sideEffects": "Diagnostic steps make no change.",
+      "backups": "Confirm backup readiness before any later maintenance.",
+      "maintenance": "Timezone changes should avoid service interruption.",
+      "rollback": "Restore the previously recorded timezone identifier.",
+      "effort": "10-20 minutes"
+    },
+    {
+      "id": "RB.MONITOR.PROM",
+      "title": "Monitoring unavailable",
+      "resourceTypes": [
+        "collector"
+      ],
+      "rules": [
+        "GH.MON.PROM",
+        "GH.MON.MAINT"
+      ],
+      "description": "Prometheus or the console query path is unavailable.",
+      "privileges": "operator",
+      "risk": "read-only",
+      "diagnostics": [
+        "Determine whether Prometheus, the network path or a planned maintenance window explains the gap.",
+        "Do not treat missing measurements as host or storage failure."
+      ],
+      "verification": "Prometheus queries succeed and current measurements return.",
+      "escalation": "Monitoring remains unavailable after the maintenance window.",
+      "references": [
+        "Operations"
+      ],
+      "preconditions": [
+        "Console query failure or planned maintenance window"
+      ],
+      "interpretation": "Monitoring unavailable is distinct from infrastructure unavailable.",
+      "remediation": "Restore monitoring. Do not resolve incidents because measurements disappeared.",
+      "sideEffects": "Diagnostic steps make no change.",
+      "backups": "Confirm backup readiness before any later maintenance.",
+      "maintenance": "Use a maintenance window only after the operator provides start and duration.",
       "rollback": "No change is made by the diagnostic steps.",
       "effort": "10-30 minutes"
     },

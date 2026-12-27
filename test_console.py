@@ -206,6 +206,32 @@ def test_inference_collector_separates_inventory_from_accelerator(tmp_path):
     assert "gamehendge_inference_accelerator_health" not in text
 
 
+def test_timezone_collector_reports_policy_match(tmp_path):
+    from monitoring.timezone import collect, publish
+
+    metrics = collect(zone="America/New_York", now=1768482000)
+    assert metrics["policy_match"] == 1
+    other = collect(zone="Etc/UTC", now=1768482000)
+    assert other["policy_match"] == 0
+    publish(tmp_path, metrics)
+    text = (tmp_path / "gamehendge_timezone.prom").read_text()
+    assert "gamehendge_timezone_policy_match 1" in text
+    assert 'zone="America/New_York"' in text
+
+
+def test_credentials_policy_path(monkeypatch, tmp_path):
+    import ops_policy
+
+    cred = tmp_path / "creds"
+    cred.mkdir()
+    policy = cred / "ops-policy.json"
+    policy.write_text('{"retentionDays": 30, "relationships": []}')
+    monkeypatch.setenv("CREDENTIALS_DIRECTORY", str(cred))
+    monkeypatch.delenv("OPS_POLICY", raising=False)
+    loaded = ops_policy.load()
+    assert loaded["retentionDays"] == 30
+
+
 def test_filter_hosts():
     h = next(x["host"] for x in t.inventory if x["job"] == "node-exporter")
     d = t.assemble(

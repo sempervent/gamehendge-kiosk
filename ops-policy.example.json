@@ -32,8 +32,20 @@
     "persistSeconds": 30,
     "recoverSeconds": 90,
     "thermalPersistSeconds": 120,
-    "thermalRecoverSeconds": 180
+    "thermalRecoverSeconds": 180,
+    "clockPersistSeconds": 120,
+    "clockRecoverSeconds": 180
   },
+  "time": {
+    "displayTimezone": "America/New_York",
+    "offsetAcceptableSeconds": 0.1,
+    "offsetInvestigateSeconds": 0.1,
+    "offsetSignificantSeconds": 1.0,
+    "offsetUrgentSeconds": 5.0,
+    "futureSkewSeconds": 30,
+    "skewSeconds": 5
+  },
+  "maintenanceWindow": {},
   "expectedOffline": [],
   "criticality": {
     "storage-example": "high",

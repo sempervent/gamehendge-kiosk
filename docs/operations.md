@@ -2,9 +2,9 @@
 
 ## Deploy and verify
 
-From an existing native clone, run git pull --ff-only, then sudo bash manage.sh upgrade. This preserves your current launcher and reads the private .env in the checkout. Reload Chromium. The legacy /healthz console field stays at 0.1.0 for older startup scripts. Use /api/status for the application release. Release 0.6.4 also exposes /api/operations. Incident history is stored in the systemd state directory and is preserved across application upgrades.
+From an existing native clone, run git pull --ff-only, then sudo bash manage.sh upgrade. This preserves your current launcher and reads the private .env in the checkout. Reload Chromium. The legacy /healthz console field stays at 0.1.0 for older startup scripts. Use /api/status for the application release. Release 0.6.5 also exposes /api/operations. Operator-facing timestamps use America/New_York. Internal timestamps remain UTC. Incident history is stored in the systemd state directory and is preserved across application upgrades.
 
-Optional private policy belongs in ops-policy.json or OPS_POLICY. Copy ops-policy.example.json and keep the private file out of git. The native service uses DynamicUser, so the installed policy must be readable by that service user. `manage.sh` installs it mode 644. `.env` remains mode 600 because systemd reads it before dropping privileges.
+Optional private policy belongs in ops-policy.json or OPS_POLICY. Copy ops-policy.example.json and keep the private file out of git. The native service uses DynamicUser and loads the policy through systemd credentials, so `manage.sh` installs the private file mode 600. `.env` remains mode 600 because systemd reads it before dropping privileges.
 
     curl -fsS http://127.0.0.1:8787/api/status | python3 -c '
     import json,sys
@@ -93,6 +93,20 @@ Verify:
     time() - gamehendge_cpu_throttle_collected_seconds
 
 To retire the timer, run `sudo bash monitoring/install_thermal.sh remove`.
+
+## Optional timezone inventory
+
+Node Exporter does not report the system timezone. Review `monitoring/timezone.py` and `monitoring/install_timezone.sh` first. The helper records whether the host timezone is `America/New_York`. A UTC clock can still be synchronized. Do not install the collector without authorization.
+
+    sudo bash monitoring/install_timezone.sh
+    systemctl list-timers gamehendge-timezone.timer
+
+Verify:
+
+    gamehendge_timezone_policy_match
+    time() - gamehendge_timezone_collected_seconds
+
+To retire the timer, run `sudo bash monitoring/install_timezone.sh remove`.
 
 ## Optional inference collection
 

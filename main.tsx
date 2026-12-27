@@ -3,6 +3,7 @@ import {Actions,IncidentDetail,Operations,type Operations as Ops} from './Operat
 import {useState,useEffect,useRef,Fragment} from 'react'
 import {createRoot} from 'react-dom/client'
 import {append,fleet,Panel,Signal,signals,type Sample} from './fleet'
+import {formatEasternClock} from './timefmt'
 import './style.css'
 
 export const pages=['Operations','Actions','Overview','Compute','Network','Storage','Services','IoT','Containers','AI','Power','Security','Resilience','Recovery','Alerts','Trends','Hosts','Scrapes']
@@ -195,7 +196,7 @@ export function Console(){
  }
  default:return <><div className="legend">Prometheus alerts and local findings · {covered} / {hosts.length*5} security checks reporting</div>{issues.length?table(['Source','Host or check','State'],issues.map(([x,y,s])=>[x,y,<Tag s={s}/>])):<h2>No active findings in reporting sources</h2>}</>
  }}
- return <><header><h1><svg width="32" height="30" viewBox="0 0 32 30" fill="none" stroke="currentColor" strokeWidth="3"><path d="M2 27V11l7-6 7 6v16M16 11l7-6 7 6v16M2 19h28"/></svg> GAMEHENDGE</h1><h2>{pages[page]}</h2><button className="quick" onClick={()=>go(0)}>Ops</button><button className="quick" onClick={()=>{inspect('');go(1)}}>Actions</button><button className="quick" onClick={()=>go(5)}>Storage</button><button className="quick" onClick={()=>go(16)}>Hosts</button><button className={'quick '+((ops?.queue.length||issues.length)?'warn':'')} onClick={()=>go(14)}>Alerts {d?(ops?.queue.length??issues.length):'—'}</button><button className="quick menu" aria-expanded={menu} onClick={()=>toggle(!menu)}>{menu?"Close":"All views"}</button><span className={summary==='Data live'?'good':'warn'}>● {summary} {d?age(Math.max(0,now-d.at)):''}</span><time>{new Date(now*1000).toLocaleTimeString('en-US',{hour12:false})}</time></header>
+ return <><header><h1><svg width="32" height="30" viewBox="0 0 32 30" fill="none" stroke="currentColor" strokeWidth="3"><path d="M2 27V11l7-6 7 6v16M16 11l7-6 7 6v16M2 19h28"/></svg> GAMEHENDGE</h1><h2>{pages[page]}</h2><button className="quick" onClick={()=>go(0)}>Ops</button><button className="quick" onClick={()=>{inspect('');go(1)}}>Actions</button><button className="quick" onClick={()=>go(5)}>Storage</button><button className="quick" onClick={()=>go(16)}>Hosts</button><button className={'quick '+((ops?.queue.length||issues.length)?'warn':'')} onClick={()=>go(14)}>Alerts {d?(ops?.queue.length??issues.length):'—'}</button><button className="quick menu" aria-expanded={menu} onClick={()=>toggle(!menu)}>{menu?"Close":"All views"}</button><span className={summary==='Data live'?'good':'warn'}>● {summary} {d?age(Math.max(0,now-d.at)):''}</span><time>{formatEasternClock(now)}</time></header>
  <main key={menu?'menu':page}>{menu?<div className="views">{pages.map((name,i)=><button key={name} className={i===page?'active':''} onClick={()=>go(i)}>{name}</button>)}</div>:d&&!d.roles?<article><h2>Console update required</h2><p>The running API lacks host roles. Upgrade the service and refresh this page.</p></article>:d?body():<article><h2>{summary}</h2><p>Waiting for a fresh snapshot · automatic retry</p></article>}</main>
  <nav onTouchStart={e=>{const t=e.touches[0];start.current=e.touches.length===1?[t.clientX,t.clientY]:null}}
  onTouchMove={e=>{if(e.touches.length!==1)start.current=null}} onTouchCancel={()=>start.current=null}
