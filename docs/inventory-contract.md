@@ -31,6 +31,28 @@ Unsupported extra fields are retained as unsupported rather than silently becomi
 
 Conflicting observations for the same resource and capability are reported. The kiosk does not pick a winner.
 
+## BUTTER observation mapping
+
+BUTTER publishes `butter.observation.v1`. The kiosk consumes `gamehendge.inventory.receipt.v1`.
+
+| BUTTER field | Kiosk field |
+| --- | --- |
+| `schema_version` | Must be `butter.observation.v1` |
+| `stable_host_identity` | `resourceId` and `hostId` when identity is observed |
+| `observed_host` | `hostId` |
+| `capability_id` | `capability` |
+| `capability_version` | `capabilityVersion` |
+| `utc_observation_timestamp` | `observedAt` |
+| `verification_status` | `verificationStatus`; only `passed` is accepted |
+| `data_provenance` | `provenance` |
+| `unsupported_observations` | `unsupportedFields` |
+| `conflicting_evidence` | `conflictingObservations` |
+| `execution_host` | Provenance detail |
+| `observation_freshness` | Freshness evaluation |
+| `authorization_outcome` | Reject unauthorized observations |
+
+Malformed, incompatible, unverified, stale or unauthorized receipts are rejected. The kiosk does not execute BUTTER, does not receive SSH credentials, and does not treat receipts as a replacement for Prometheus telemetry. Live receipt ingestion remains disabled until the transfer mechanism and trust model are explicitly approved.
+
 ## Related interfaces
 
 - Gatus observations use `gamehendge.gatus.v1`. Until Gatus is commissioned, the interface stays empty or fixture-only.

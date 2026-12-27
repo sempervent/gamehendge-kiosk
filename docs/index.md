@@ -134,4 +134,4 @@ Dashboard timestamps use America/New_York. Clock offset, timezone inventory and 
 
 ## Release 0.7.0
 
-The rack display distinguishes fleet operating state, operator maintenance, degraded Prometheus mode, unique incident counts, backup evidence and timezone metadata. Isolated preview uses port 8788. Production remains on 8787 until an authorized upgrade.
+The rack display distinguishes fleet operating state, operator maintenance, degraded Prometheus mode, unique incident counts, backup evidence and timezone metadata. Isolated preview uses port 8788. Production upgrade and rollback instructions are in [release 0.7.0](release-0.7.0.md).
