@@ -62,7 +62,7 @@ With the service running on loopback, install Playwright Chromium and run:
 
     npx playwright test kiosk.spec.ts
 
-Build documentation with uvx mkdocs build --strict. Rebuild and commit dist when frontend source changes. The repository ships pinned direct dependencies, but does not currently include a transitive dependency lockfile.
+Build documentation with uvx mkdocs build --strict. Rebuild and commit dist when frontend source changes. Frontend installs use the committed `package-lock.json` and `npm ci`.
 
 ## Release 0.2.0
 
@@ -134,7 +134,7 @@ Dashboard timestamps use America/New_York. Clock offset, timezone inventory and 
 
 ## Release 0.7.1
 
-Incident detail answers the operational questions. Storage opens on a known-store overview. Scrapes fit the rack display. Independent monitoring and inventory receipts remain fixture-only. See [release 0.7.1](release-0.7.1.md).
+Incident detail answers the operational questions. Storage opens on a known-store overview. Scrapes fit the rack display. Independent monitoring and inventory receipts remain fixture-only. Production upgrade instructions are in [release 0.7.1](release-0.7.1.md).
 
 ## Release 0.7.0
 
