@@ -239,7 +239,7 @@ def assemble(results, now):
     return dict(
         stores=items,
         at=now,
-        release="0.7.0",
+        release="0.7.1",
         displayTimezone="America/New_York",
         zfsSource=os.getenv("ZFS_TIMESTAMP_SOURCE", "auto"),
         roles=roles,

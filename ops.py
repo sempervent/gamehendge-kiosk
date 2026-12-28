@@ -7,6 +7,7 @@ from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
 import ops_backup
+import ops_brief
 import ops_eval
 import ops_fleet
 import ops_forecast
@@ -222,6 +223,7 @@ def attach_runbooks(findings):
                 finding["diagnostics"] = list(book.get("diagnostics") or [])
         ops_eval.fill_actions(finding, list(books.values()))
         ops_eval.fill_why(finding)
+        ops_brief.enrich(finding)
     return findings
 
 
@@ -548,6 +550,7 @@ def evaluate(snapshot, persist=True, db=None):
             )
         else:
             incidents, events = findings, []
+        incidents = ops_brief.enrich_all(incidents)
         engine["durationMs"] = round((time.time() - started) * 1000, 1)
         engine["findingCount"] = len(findings)
         engine["evaluationCount"] = len(findings)
@@ -556,7 +559,7 @@ def evaluate(snapshot, persist=True, db=None):
         result["maintenance"] = ops_maint.public_view(maintenance)
         result["backup"] = backup
         result["thermal"] = thermal
-        result["gatus"] = gatus
+        result["gatus"] = ops_gatus.with_interpretation(gatus)
         result["inventory"] = inventory
         result["degraded"] = bool(snapshot.get("degraded") or snapshot.get("sourceFailure"))
         result["sourceFailure"] = snapshot.get("sourceFailure")

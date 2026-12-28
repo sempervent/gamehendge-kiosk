@@ -4,6 +4,8 @@ export type Incident={
  host?:string;hosts?:string[];queue?:string;category?:string;evidence?:string[];actions?:string[];probableCauses?:string[];alternatives?:string[];
  recovery?:string;completion?:string;runbook?:string;runbookTitle?:string;commands?:{command:string;rendered:string|null;note:string}[];
  firstObserved?:number;lastObserved?:number;lastEvaluated?:number;occurrenceCount?:number;why?:string;limitations?:string[];
+ classification?:string;what?:string;where?:string;whyMatters?:string;howKnown?:string;whatToDo?:string;howToVerify?:string;
+ authorizationRequired?:boolean;diagnosticCommands?:string[];remediationNote?:string;trend?:string;
  forecast?:{status:string;reason?:string;kind?:string;hours?:number;dailyChange?:number;samples?:number};
  affected?:string[];scope?:string;freshness?:string;outcome?:string;related?:string[];unknownReason?:string;measuredAt?:number;evaluatedAt?:number;
  originalObservation?:string[];latestObservation?:string[];resolutionEvidence?:string[];recoveryCriteria?:string;recoveryTimestamp?:number;resolvedAt?:number;
@@ -32,6 +34,7 @@ export type Operations={
 const age=(s:number)=>!Number.isFinite(s)||s<0?'—':s>=86400?Math.floor(s/86400)+'d':s>=3600?Math.floor(s/3600)+'h':s>=60?Math.floor(s/60)+'m':Math.floor(s)+'s'
 const tone=(severity:string)=>severity==='P1'?'bad':severity==='P2'||severity==='P3'?'warn':''
 const whyText=(row:Incident)=>row.why&&row.why!=='This condition needs operator review.'?row.why:'This condition can hide a real fault or leave recovery unverified.'
+const humanBytes=(text:string)=>text.replace(/\b\d{10,}\b(?:\s*bytes)?/g, value=>{const n=Number(value.replace(/\s*bytes$/,'')); if(!Number.isFinite(n))return value; const i=Math.min(5,Math.max(0,Math.floor(Math.log2(n||1)/10))); return (n/1024**i).toFixed(i?2:0)+' '+['B','KiB','MiB','GiB','TiB','PiB'][i]})
 export function Operations({data,now,open,openQueue,compact}:{data?:Operations;now:number;open:(id:string)=>void;openQueue?:()=>void;compact?:boolean}){
  const counts=data?.counts||{}
  const queue=data?.queue||[]
@@ -73,19 +76,23 @@ export function IncidentDetail({row,now,back}:{row?:Incident;now:number;back:()=
   <article>
    <h2>{row.title}</h2>
    <p><b className={tone(row.severity)}>{row.severity}</b><em>{row.state} · {row.confidence}</em></p>
-   <p>What happened<em>{row.title}</em></p>
+   <p>What happened<em>{row.what||row.title}</em></p>
+   <p>Where<em>{row.where||row.scope||'resource'}{hosts.length?` · ${hosts.join(', ')}`:row.host?` · ${row.host}`:''}</em></p>
+   <p>Class<em>{row.classification||row.category||'unclassified'}</em></p>
    <p>Resource<em>{row.resourceId}</em></p>
-   <p>Scope<em>{row.scope||'resource'}{hosts.length?` · ${hosts.join(', ')}`:row.host?` · ${row.host}`:''}</em></p>
-   <p>Age<em>{age(now-(row.firstObserved||now))}</em></p>
+   <p>Age<em>{age(now-(row.firstObserved||now))} · first {row.firstObserved?formatEastern(row.firstObserved):'unknown'}</em></p>
+   <p>Last observed<em>{row.lastObserved?formatEastern(row.lastObserved):'unknown'}</em></p>
    <p>Evidence<em>{row.freshness||'unknown'}{(row.evaluatedAt||row.lastEvaluated)?` · evaluated ${age(now-(row.evaluatedAt||row.lastEvaluated||now))} ago`:''}</em></p>
    <p>Queue<em>{row.queue}</em></p>
+   <p>Trend<em>{row.trend||row.state}</em></p>
    {row.state==='Unknown'&&row.unknownReason?<p>Uncertainty<em>{row.unknownReason}</em></p>:null}
    {row.state==='Resolved'?<p>Resolved<em>{row.resolvedAt?`${formatEastern(row.resolvedAt)} · ${age(now-row.resolvedAt)} ago`:'recorded'}</em></p>:null}
   </article>
   <article>
    <h2>Evidence</h2>
-   <p>Why it matters<em>{whyText(row)}</em></p>
-   {(row.evidence||[]).slice(0,8).map(item=><p key={item}>{item}</p>)}
+   <p>Why it matters<em>{row.whyMatters||whyText(row)}</em></p>
+   <p>How we know<em>{humanBytes(row.howKnown||(row.evidence||[])[0]||'No current observation is attached.')}</em></p>
+   {(row.evidence||[]).slice(0,8).map(item=><p key={item}>{humanBytes(item)}</p>)}
    {row.forecast&&<p>Forecast<em>{row.forecast.status==='ok'?`${row.forecast.kind} over ${row.forecast.hours?.toFixed(1)}h · ${row.forecast.samples||'?'} samples`:`unavailable · ${row.forecast.reason}`}</em></p>}
    {(row.limitations||[]).map(item=><p key={item}>Limitation<em>{item}</em></p>)}
    {(row.related||[]).length?<p>Related<em>{(row.related||[]).join(', ')}</em></p>:null}
@@ -94,10 +101,13 @@ export function IncidentDetail({row,now,back}:{row?:Incident;now:number;back:()=
   </article>
   <article>
    <h2>Action and recovery</h2>
-   <p>What to do<em>{(row.actions||[])[0]||row.runbookTitle||'Inspect evidence'}</em></p>
+   <p>What to do<em>{row.whatToDo||(row.actions||[])[0]||row.runbookTitle||'Inspect evidence'}</em></p>
    <p>Cause<em>{(row.probableCauses||[])[0]||'Not established'}</em></p>
    <p>Also possible<em>{(row.alternatives||[])[0]||'None recorded'}</em></p>
-   <p>How to verify<em>{row.recovery||row.completion||'Fresh measurements return to the recovery condition.'}</em></p>
+   <p>How to verify<em>{row.howToVerify||row.recovery||row.completion||'Fresh measurements return to the recovery condition.'}</em></p>
+   <p>Authorization<em>{row.authorizationRequired?'Operator authorization required before remediation':'Read-only investigation is sufficient for the next step'}</em></p>
+   <p>Remediation<em>{row.remediationNote||'Remediation commands are recommendations. The kiosk does not execute them.'}</em></p>
+   {(row.diagnosticCommands||[]).slice(0,3).map(item=><p key={item}>Diagnose<em>{item}</em></p>)}
    {row.recoveryCriteria?<p>Recovery criteria<em>{row.recoveryCriteria}</em></p>:null}
    {row.recoveryTimestamp?<p>Recovery time<em>{formatEastern(row.recoveryTimestamp)} · {age(now-row.recoveryTimestamp)} ago</em></p>:null}
    {row.operatorRecord?.status?<p>Operator record<em>{row.operatorRecord.status}{row.operatorRecord.note?` · ${row.operatorRecord.note}`:''}</em></p>:null}

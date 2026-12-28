@@ -66,10 +66,10 @@ export function inventory(items:Store[],targets:Target[],storage:string,now:numb
     else if(size>0||zero)details.push(['Total',bytes(zero?0:size)])
     if(valid||(!nas&&!Number.isFinite(size)&&free>=0))details.push([r.kind==='Mount'||r.kind==='Dataset'?'Available':'Free',bytes(zero?0:free)])
     if(Number.isFinite(num(f.allocated)))details.push(['Allocated',bytes(num(f.allocated))])
-    if(valid&&!zero)details.push(['Allocation',(100*(1-free/size)).toFixed(1)+'%'])
+    if(valid&&!zero)details.push(['Used',bytes(Math.max(0,size-free))],['Allocation',(100*(1-free/size)).toFixed(1)+'%'])
     if(r.at)details.push(['Last success',formatEastern(r.at)])
     if(Number.isFinite(elapsed))details.push(['Collection age',age(elapsed)])
-    for(const [key,label] of Object.entries(labels))if(f[key]!=null&&key!=='allocated')details.push([label,['present','smart','online','collected','readonly','ioError'].includes(key)?f[key]===1?'Yes':'No':String(f[key])])
+    for(const [key,label] of Object.entries(labels))if(f[key]!=null&&key!=='allocated'&&!(key==='used'&&details.some(([k])=>k==='Used')))details.push([label,['present','smart','online','collected','readonly','ioError'].includes(key)?f[key]===1?'Yes':'No':key==='used'&&Number.isFinite(num(f[key]))?bytes(num(f[key])):String(f[key])])
   }
   if(t&&Number.isFinite(t.seconds))details.push(['Scrape',(1000*t.seconds).toFixed(1)+' ms'])
   const health=failed(state)||f.online===0||f.smart===0||f.present===0?'Failed':state==='WARNING'||state==='WARN'?'Warning':state==='ONLINE'||state==='READY'||state==='GOOD'||f.online===1||f.smart===1?'Online':r.kind==='Appliance'?'Reachable':'Unknown'
@@ -87,9 +87,18 @@ export function overall(rows:Rows){
  return scope.some(r=>r.level===3)?'Fault':scope.some(r=>r.level===2)?'Check':!scope.length?'No reports':scope.some(r=>r.kind==='Source'||r.status==='Partial')?'Limited':scope.some(r=>r.kind==='Volume'&&r.level===1)?'Capacity only':scope.some(r=>r.level===0||r.status==='History')?'Healthy':'Limited'
 }
 const rank=(kind:string)=>['Appliance','Pool','RAID','Disk','Volume','Dataset','Member','Mount','Filesystem','Source'].indexOf(kind)
-export function Storage({rows,primary,nas,uptime}:{rows:Rows;primary:string;nas:string;uptime:string}){
- const [host,select]=useState(''),[pool,setPool]=useState(''),[id,pick]=useState(''),[system,showSystem]=useState(false)
- const hosts=[...new Set([primary,nas,...rows.map(r=>r.host)])].filter(h=>rows.some(r=>r.host===h))
+const notableMount=(name:string)=>['/','/mnt/tela','/mnt/icculus','/srv/containers','/icculus','/srv/nfs/icculus','/games'].includes(name)
+export function overviewStores(rows:Rows){
+ return rows.filter(r=>{
+  if(r.kind==='Filesystem'&&r.percent===null)return false
+  if(r.kind==='Mount')return notableMount(r.name)
+  return ['Appliance','Pool','RAID','Volume','Dataset','Source'].includes(r.kind)
+ }).sort((a,b)=>b.level-a.level||(b.percent||0)-(a.percent||0)||a.host.localeCompare(b.host)||rank(a.kind)-rank(b.kind)||a.name.localeCompare(b.name))
+}
+const capacityKind=(kind:string)=>kind==='Dataset'||kind==='Mount'||kind==='Filesystem'?'logical':kind==='Pool'||kind==='Volume'||kind==='RAID'?'reported':'n/a'
+export function Storage({rows,primary,nas,uptime,secondary}:{rows:Rows;primary:string;nas:string;uptime:string;secondary?:string}){
+ const [host,select]=useState(''),[pool,setPool]=useState(''),[id,pick]=useState(''),[system,showSystem]=useState(false),[detail,showDetail]=useState(false)
+ const hosts=[...new Set([primary,nas,secondary,...rows.map(r=>r.host)].filter(Boolean) as string[])].filter(h=>rows.some(r=>r.host===h)||h===secondary)
  const hostRows=rows.filter(r=>!host||!hosts.includes(host)||r.host===host)
  const pools=[...new Set(hostRows.filter(r=>r.kind==='Pool').map(r=>r.name))]
  const filesystems=hostRows.filter(r=>r.kind==='Filesystem')
@@ -98,16 +107,44 @@ export function Storage({rows,primary,nas,uptime}:{rows:Rows;primary:string;nas:
    if(!pool)return true
    return r.kind==='Mount'||r.kind==='Volume'||r.kind==='Filesystem'||r.kind==='Source'||r.kind==='Appliance'||r.kind==='RAID'||r.kind==='Disk'||r.name===pool||r.pool===pool||r.extra===pool
  }).sort((a,b)=>rank(a.kind)-rank(b.kind)||a.name.localeCompare(b.name)),[hostRows,pool,system])
- const focus=visible.find(r=>r.id===id)||visible.find(r=>r.kind==='Pool')||visible.find(r=>r.kind==='Volume')||visible[0]
+ const overview=useMemo(()=>overviewStores(host?hostRows:rows),[host,hostRows,rows])
+ const focus=visible.find(r=>r.id===id)||overview.find(r=>r.id===id)||visible.find(r=>r.kind==='Pool')||visible.find(r=>r.kind==='Volume')||visible[0]
  const tone=(n:number)=>['good','','warn','bad'][n]
- const chooseHost=(h:string)=>{select(h);setPool('');pick('');showSystem(false)}
- const chooseRow=(r:Rows[number])=>{pick(r.id);if(r.kind==='Pool')setPool(r.name);else if(r.pool)setPool(r.pool)}
+ const chooseHost=(h:string)=>{select(h);setPool('');pick('');showSystem(false);showDetail(Boolean(h))}
+ const chooseRow=(r:Rows[number])=>{pick(r.id);showDetail(true);if(r.kind==='Pool')setPool(r.name);else if(r.pool)setPool(r.pool)}
  const indent=(kind:string)=>['RAID','Disk','Volume','Dataset','Member'].includes(kind)
+ const field=(r:Rows[number],key:string)=>r.details.find(([k])=>k===key)?.[1]||'—'
+ if(!detail)return <div className="storeover">
+  <div className="storehosts">{['',...hosts].map(h=>{
+    const part=h?rows.filter(r=>r.host===h):rows
+    const missing=h===secondary&&!rows.some(r=>r.host===h)
+    return <button key={h||'all'} aria-pressed={h===host} onClick={()=>chooseHost(h)}>{h||'All stores'}<small>{missing?'No collector coverage':`${overall(part)} · ${overviewStores(part).length} stores`}</small></button>
+  })}</div>
+  <div className="storetable">{[
+    <small key="h">Host</small>,<small key="i">Store</small>,<small key="t">Type</small>,<small key="c">Capacity</small>,<small key="u">Used</small>,<small key="f">Free</small>,<small key="p">Util</small>,<small key="s">Health</small>,<small key="r">Redundancy</small>,<small key="a">Age</small>,<small key="v">Coverage</small>,<small key="b">Backup</small>,<small key="n">Action</small>,
+    ...overview.flatMap(r=>[
+      <span key={r.id+'h'}>{r.host}</span>,
+      <button key={r.id+'i'} onClick={()=>chooseRow(r)}>{r.name}</button>,
+      <span key={r.id+'t'}>{r.kind} · {capacityKind(r.kind)}</span>,
+      <span key={r.id+'c'}>{field(r,'Total')}</span>,
+      <span key={r.id+'u'}>{field(r,'Used')}</span>,
+      <span key={r.id+'f'}>{field(r,'Free')!=='—'?field(r,'Free'):field(r,'Available')}</span>,
+      <span key={r.id+'p'} className={tone(r.level)}>{r.percent!==null?r.percent.toFixed(1)+'%':'—'}</span>,
+      <span key={r.id+'s'} className={tone(r.level)}>{r.health}</span>,
+      <span key={r.id+'r'}>{String(r.fields.topology||r.fields.level|| (r.host===nas?'unknown':'—'))}</span>,
+      <span key={r.id+'a'}>{r.age||'—'}</span>,
+      <span key={r.id+'v'}>{r.coverage}</span>,
+      <span key={r.id+'b'}>unavailable</span>,
+      <span key={r.id+'n'}>{r.level>=2?'Inspect':r.history==='Present'?'Review history':'Observe'}</span>
+    ])
+  ]}</div>
+  <p className="note">Physical pool or volume capacity is not added to dataset, share or bind-mount views of the same data. Missing collectors stay unknown. Backup evidence is listed separately and is not inferred from free space.</p>
+ </div>
  return <div className="stores">
   <aside>{['',...hosts].map(h=>{
     const part=h?rows.filter(r=>r.host===h):rows
     return <button key={h} aria-pressed={h===host} onClick={()=>chooseHost(h)}>{h||'All storage'}<small>{overall(part)} · {part.filter(r=>r.kind!=='Filesystem').length} {part.filter(r=>r.kind!=='Filesystem').length===1?'entry':'entries'}</small></button>
-  })}</aside>
+  })}<button onClick={()=>showDetail(false)}>Overview<small>Fit known stores on one screen</small></button></aside>
   <div className="storelist" key={host+pool+String(system)}>
     {pools.length>1&&<button aria-pressed={!pool} onClick={()=>{setPool('');pick('')}}>All pools<small>{pools.length} pools</small></button>}
     {filesystems.length>0&&<button aria-pressed={system} onClick={()=>showSystem(v=>!v)}>System filesystems<small>{filesystems.length} internal mounts</small></button>}
@@ -115,7 +152,7 @@ export function Storage({rows,primary,nas,uptime}:{rows:Rows;primary:string;nas:
     <span>{indent(r.kind)?'· '+r.name:r.name}<small>{r.host} · {r.kind} {r.extra}{r.fields.topology?' · '+r.fields.topology:''}{r.fields.level?' · '+r.fields.level:''}</small></span>
     <span className={tone(r.level)}>{r.status}{r.percent!==null&&<small>{r.percent.toFixed(1)}% used</small>}</span>
   </button>)}</div>
-  {focus?<article key={focus.id}><h2>{focus.name}</h2><small>{focus.host} · {focus.kind} {focus.extra}</small>
+  {focus?<article key={focus.id}><h2>{focus.name}</h2><small>{focus.host} · {focus.kind} {focus.extra} · {capacityKind(focus.kind)} capacity</small>
    <p>{focus.sourceName} {focus.age}<b className={tone(focus.level)}>{focus.status}</b></p>
    {focus.percent!==null&&<progress max={100} value={focus.percent} aria-label="Space used"/>}
    {focus.note&&<div className="note">{focus.note}</div>}
@@ -125,6 +162,7 @@ export function Storage({rows,primary,nas,uptime}:{rows:Rows;primary:string;nas:
    <p>Telemetry freshness<em>{focus.freshness}</em></p>
    <p>Monitoring coverage<em>{focus.coverage}</em></p>
    <p>Historical errors<em>{focus.history}</em></p>
+   <p>Backup evidence<em>unavailable</em></p>
    {focus.details.map(([k,v])=><p key={k}>{k}<em>{v}</em></p>)}
   </article>:<article>No storage reports</article>}
  </div>

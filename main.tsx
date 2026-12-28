@@ -146,7 +146,7 @@ export function Console(){
  </div>
  case 3:return <>{context(['performance'])}{table(['Host','Scrape','CPU · 2m','Memory','Load · 1m','Uptime'],hosts.map(h=>[h,<Tag s={state(h)}/>,<Meter v={node(h).cpu}/>,<Meter v={node(h).ram}/>,num(node(h).load,'',2),age(node(h).boot)]))}</>
  case 4:return <>{context(['reliability'])}{table(['Host · filtered interfaces','Receive · Mb/s','Transmit · Mb/s','Scrape age'],hosts.map(h=>[h,num(node(h).rx,'',3),num(node(h).tx,'',3),age(now-(find(h)?.stamp??NaN))]))}</>
- case 5:return <>{context(['capacity','reliability','coverage'])}<Storage rows={stores} primary={roles.storage} nas={roles.nas} uptime={uptime}/></>
+ case 5:return <Storage rows={stores} primary={roles.storage} nas={roles.nas} uptime={uptime} secondary={roles.secondary}/>
  case 6:return <div className="services">{targets.map(t=><section key={t.job+t.host}><strong>{t.host}<Tag s={t.state}/></strong><small>{t.job} · {age(now-t.stamp)}</small></section>)}</div>
  case 7:return <div className="three"><Tile name="Home Assistant" value={state(roles.automation,'homeassistant')} hint={roles.automation+" · scrape status"}/><Tile name="Entity availability" value={num(home.available)+' / '+num(home.entities)} hint="Reported available / total"/><Tile name="Binary sensors" value={num(home.binary)} hint="Reporting series"/></div>
  case 8:return table(['cAdvisor','Scrape','Image series','CPU cores · 2m','Working set'],targets.filter(t=>t.job==='cadvisor').map(t=>t.host).map(h=>{const s=state(h,'cadvisor'),v=s==='up'?stats(h):{};return [h,<Tag s={s}/>,num(v.count),num(v.cores,'',2),num(v.working,' GiB',2)]}))
@@ -213,11 +213,11 @@ export function Console(){
  case 17:{
    const ordered=[...targets].sort((a,b)=>Number(a.state==='up')-Number(b.state==='up')||(b.seconds||0)-(a.seconds||0))
    const split=Math.ceil(ordered.length/2)
-   return <>{context(['availability','monitoring'])}<div className="scrapes">{[ordered.slice(0,split),ordered.slice(split)].map((group,i)=>
+   return <div className="scrapes">{[ordered.slice(0,split),ordered.slice(split)].map((group,i)=>
     <div key={i}>{table(['Target / job','State','Time','Samples','Age / cycle'],group.map(t=>[
      <span className="identity">{t.host}<small>{t.job}</small></span>,<Tag s={t.state}/>,
      num(t.seconds*1000,' ms',1),num(t.samples),age(now-t.stamp)+' / '+age(t.interval)
-    ]))}</div>)}</div></>
+    ]))}</div>)}</div>
  }
  default:return <><div className="legend">Prometheus alerts and local findings · {covered} / {hosts.length*5} security checks reporting</div>{issues.length?table(['Source','Host or check','State'],issues.map(([x,y,s])=>[x,y,<Tag s={s}/>])):<h2>No active findings in reporting sources</h2>}</>
  }}

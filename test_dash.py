@@ -448,3 +448,114 @@ def test_fixture_scenarios_are_labeled():
         data = ops_fixture.scenario(name)
         assert data["synthetic"] is True
         assert "SYNTHETIC" in data["fixtureLabel"]
+
+
+def test_incident_brief_classifies_capacity_and_coverage():
+    import ops_brief
+
+    capacity = ops_brief.enrich(
+        {
+            "ruleId": "GH.CAP.VOLUME",
+            "title": "tela capacity pressure",
+            "host": "tela",
+            "resourceId": "volume:tela:tela",
+            "evidence": ["Used 91.3%"],
+            "actions": ["Inspect the largest consumers"],
+            "why": "Free space can exhaust.",
+            "recovery": "Utilization falls below recovery.",
+            "severity": "P2",
+            "queue": "Act now",
+            "state": "Active",
+        }
+    )
+    coverage = ops_brief.enrich(
+        {
+            "ruleId": "GH.QNAP.COVERAGE",
+            "title": "tela RAID telemetry unavailable",
+            "host": "tela",
+            "queue": "Improve monitoring",
+            "state": "Active",
+            "evidence": ["SNMP scrape is up"],
+        }
+    )
+    assert capacity["classification"] == "CAPACITY RISK"
+    assert capacity["what"] == "tela capacity pressure"
+    assert capacity["where"] == "tela"
+    assert "does not execute" in capacity["remediationNote"]
+    assert coverage["classification"] == "MISSING COVERAGE"
+
+
+def test_gatus_interpretation_distinguishes_prometheus_and_absence():
+    absent = ops_gatus.interpret(ops_gatus.empty())
+    assert absent["state"] == "GATUS UNAVAILABLE"
+    online = ops_gatus.interpret(
+        {
+            "schema": "gamehendge.gatus.v1",
+            "observations": [
+                {"check": "connectivity", "status": "up", "observedAt": 100},
+                {"check": "prometheus-ready", "status": "up", "observedAt": 100},
+            ],
+        },
+        now=110,
+    )
+    degraded = ops_gatus.interpret(
+        {
+            "schema": "gamehendge.gatus.v1",
+            "observations": [
+                {"check": "connectivity", "status": "up", "observedAt": 100},
+                {"check": "prometheus-ready", "status": "down", "observedAt": 100},
+            ],
+        },
+        now=110,
+    )
+    stale = ops_gatus.interpret(
+        {
+            "schema": "gamehendge.gatus.v1",
+            "observations": [{"check": "connectivity", "status": "up", "observedAt": 1}],
+        },
+        now=1000,
+        max_age=30,
+    )
+    assert online["state"] == "BERTHA ONLINE / PROMETHEUS ONLINE"
+    assert degraded["state"] == "BERTHA ONLINE / PROMETHEUS UNAVAILABLE"
+    assert stale["state"] == "OBSERVATION STALE"
+
+
+def test_replayed_receipts_are_rejected():
+    payload = {
+        "schema": "gamehendge.inventory.receipt.v1",
+        "fixture": True,
+        "receipts": [
+            {
+                "resourceId": "host:olesteamy",
+                "hostId": "olesteamy",
+                "observedAt": 1,
+                "capability": "host.inventory",
+                "capabilityVersion": "1",
+                "receiptId": "same",
+                "verificationStatus": "passed",
+                "provenance": "fixture",
+            },
+            {
+                "resourceId": "host:olesteamy",
+                "hostId": "olesteamy",
+                "observedAt": 2,
+                "capability": "host.health",
+                "capabilityVersion": "1",
+                "receiptId": "same",
+                "verificationStatus": "passed",
+                "provenance": "fixture",
+            },
+        ],
+    }
+    loaded = ops_inventory.load_payload(payload)
+    assert len(loaded["receipts"]) == 1
+    assert any(row.get("reason") == "replayed receipt" for row in loaded["unsupported"])
+
+
+def test_failed_receipt_fixture_is_not_live_inventory():
+    data = ops_fixture.scenario("failed-receipt")
+    loaded = ops_inventory.load_payload(data["inventoryReceipts"])
+    assert loaded["receipts"] == []
+    assert loaded["unsupported"]
+    assert data["synthetic"] is True

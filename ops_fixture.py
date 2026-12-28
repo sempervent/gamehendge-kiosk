@@ -10,6 +10,14 @@ SCENARIOS = (
     "tela-capacity-snmp-unavailable",
     "backup-evidence-missing",
     "fleet-unknown-offline",
+    "independent-monitor-failure",
+    "storage-health-unknown",
+    "unplanned-outage",
+    "host-recovery",
+    "failed-receipt",
+    "clock-timezone",
+    "stale-observations",
+    "missing-collectors",
 )
 
 
@@ -81,7 +89,7 @@ def base_snapshot(now=1_798_385_200):
     stats["storage"] = {"kioskAt": now - 40, "kioskSmartAt": now - 40}
     return {
         "at": now,
-        "release": "0.7.0",
+        "release": "0.7.1",
         "displayTimezone": "America/New_York",
         "synthetic": True,
         "scenario": "normal",
@@ -319,6 +327,75 @@ def scenario(name, now=1_798_385_200):
             ],
         }
         data["fixtureLabel"] = "SYNTHETIC · Fleet inventory with unknown and intentionally offline hosts"
+        return data
+    if name == "independent-monitor-failure":
+        data["gatus"] = {
+            "schema": "gamehendge.gatus.v1",
+            "commissioned": False,
+            "source": "absent",
+            "observations": [],
+            "fixture": True,
+            "note": "SYNTHETIC independent monitor failure. Not live Gatus.",
+        }
+        data["fixtureLabel"] = "SYNTHETIC · Independent monitor unavailable"
+        return data
+    if name == "storage-health-unknown":
+        data["stores"] = [row for row in data["stores"] if row.get("kind") not in ("RAID", "Disk") or row.get("host") != "tela"]
+        data["fixtureLabel"] = "SYNTHETIC · Tela RAID health unknown"
+        return data
+    if name == "unplanned-outage":
+        for target in data["targets"]:
+            if target["host"] == "bertha":
+                target["state"] = "down"
+        data["fixtureLabel"] = "SYNTHETIC · Unplanned Bertha outage"
+        return data
+    if name == "host-recovery":
+        data["fixtureLabel"] = "SYNTHETIC · Host recovery verification"
+        data["maintenanceRegister"] = [
+            {
+                "id": "maint:bertha:recovery",
+                "target": "bertha",
+                "reason": "SYNTHETIC recovery verification",
+                "state": "verifying",
+                "recoveryStatus": "in-progress",
+                "synthetic": True,
+            }
+        ]
+        return data
+    if name == "failed-receipt":
+        data["inventoryReceipts"] = {
+            "schema_version": "butter.observation.v1",
+            "fixture": True,
+            "observations": [
+                {
+                    "schema_version": "butter.observation.v1",
+                    "capability_id": "host.inventory",
+                    "capability_version": "1.0.0",
+                    "observed_host": "olesteamy",
+                    "utc_observation_timestamp": "2026-12-27T16:00:00Z",
+                    "verification_status": "failed",
+                    "data_provenance": {"mode": "fixture"},
+                    "authorization_outcome": {"allowed": True, "reason": "fixture"},
+                    "observation_freshness": {"age_s": 1, "max_age_s": 60},
+                    "fixture": True,
+                }
+            ],
+        }
+        data["fixtureLabel"] = "SYNTHETIC · Failed receipt verification"
+        return data
+    if name == "clock-timezone":
+        data["fixtureLabel"] = "SYNTHETIC · Clock and timezone discrepancy"
+        return data
+    if name == "stale-observations":
+        data["lastSuccessfulAt"] = now - 900
+        data["observationAge"] = 900
+        for target in data["targets"]:
+            target["stamp"] = now - 900
+        data["fixtureLabel"] = "SYNTHETIC · Stale observations"
+        return data
+    if name == "missing-collectors":
+        data["targets"] = [row for row in data["targets"] if row["job"] != "qnap"]
+        data["fixtureLabel"] = "SYNTHETIC · Missing collectors"
         return data
     raise ValueError(f"Unknown scenario {name}")
 

@@ -4,3 +4,10 @@ nav:
   - Operations: operations.md
   - Intelligence: intelligence.md
   - Reconnaissance: reconnaissance.md
+  - Gatus candidate: gatus-candidate.md
+  - Security coverage: security-coverage.md
+  - Incident register: incident-register.md
+  - Bertha thermal: bertha-thermal-1228.md
+  - Bertha storage plan: bertha-storage-migration.md
+  - BUTTER adapter review: butter-adapter-review.md
+  - Release 0.7.1: release-0.7.1.md

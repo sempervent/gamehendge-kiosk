@@ -237,6 +237,10 @@ def _assemble(rows, fixture):
             unsupported.append({"reason": "rejected receipt", "missing": missing})
             continue
         receipt["fixture"] = receipt["fixture"] or fixture
+        receipt_id = receipt.get("receiptId")
+        if receipt_id and any(row.get("receiptId") == receipt_id for row in receipts):
+            unsupported.append({"reason": "replayed receipt", "receiptId": receipt_id})
+            continue
         receipts.append(receipt)
         key = _conflict_key(receipt)
         previous = by_key.get(key)
