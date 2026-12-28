@@ -265,18 +265,18 @@ def from_statuses(rows, *, commissioned=True, source="gatus-live", fixture=False
 
 
 def load(path=None):
-    configured = path or os.getenv("GATUS_OBSERVATIONS")
-    if not configured:
-        return empty()
-    file = Path(configured)
-    if not file.is_file():
-        return empty("Configured Gatus observation file is missing.")
-    try:
-        payload = json.loads(file.read_text())
-        loaded = validate(payload)
-        if loaded["fixture"]:
-            loaded["commissioned"] = False
-            loaded["note"] = "Synthetic Gatus fixture. Not live independent monitoring."
-        return loaded
-    except (OSError, ValueError, json.JSONDecodeError) as error:
-        return empty(f"Gatus observations unavailable: {error}")
+    import ops_handoff
+
+    receipt = ops_handoff.load(path)
+    loaded = ops_handoff.as_observation_payload(receipt)
+    if loaded.get("fixture"):
+        loaded["commissioned"] = False
+        loaded["note"] = "Synthetic Gatus fixture. Not live independent monitoring."
+    if receipt.get("state") in ("missing", "unavailable", "invalid", "untrusted-provenance", "empty"):
+        return empty(receipt.get("note"))
+    validated = validate(loaded)
+    validated["receiptState"] = receipt.get("state")
+    validated["sourceHost"] = receipt.get("sourceHost")
+    validated["sourceBind"] = receipt.get("sourceBind")
+    validated["provenance"] = receipt.get("provenance")
+    return validated

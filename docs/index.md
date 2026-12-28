@@ -132,6 +132,10 @@ Thermal findings include optional package throttle duration and window percentag
 
 Dashboard timestamps use America/New_York. Clock offset, timezone inventory and Prometheus outages are evaluated without treating missing measurements as recovery. Private policy is loaded through systemd credentials. See [operations](operations.md).
 
+## Release 0.8.0 candidate
+
+Independent Gatus receipts, verified BUTTER observations, and source-conflict intelligence are prepared on the integration branch. Production remains 0.7.1. See [release 0.8.0 candidate](release-0.8.0.md) and [Integratio operations](integratio-1228.md).
+
 ## Release 0.7.1
 
 Incident detail answers the operational questions. Storage opens on a known-store overview. Scrapes fit the rack display. Independent monitoring and inventory receipts remain fixture-only in production. Production upgrade instructions are in [release 0.7.1](release-0.7.1.md). Isolated preview work after 0.7.1 is documented in [Vigilia operations](vigilia-1228.md).

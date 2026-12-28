@@ -122,15 +122,18 @@ def classify_home_assistant(entities, scrape_up):
 
 ASSETS = (
     "olesteamy-kiosk-configuration",
+    "olesteamy-production-console-state",
     "bertha-compose-configuration",
     "bertha-application-data",
+    "heimdall-migration-pilot",
     "bertha-docker-named-volumes",
     "prometheus-configuration-and-data",
-    "mcgrupp-datasets",
+    "mcgrupp-storage",
     "tela-critical-data",
     "home-assistant",
     "pi-hole-configuration",
     "butter-operational-configuration",
+    "butter-private-operational-configuration",
 )
 
 
@@ -141,6 +144,12 @@ def asset_inventory():
             {
                 "asset": asset,
                 "backupRequired": True,
+                "backupExists": False,
+                "backupCompletedSuccessfully": False,
+                "integrityVerified": False,
+                "restoreDemonstrated": False,
+                "recoveryObjectiveKnown": False,
+                "destinationIndependent": False,
                 "policyKnown": False,
                 "lastSuccessfulBackupKnown": False,
                 "integrityVerificationKnown": False,
@@ -148,7 +157,7 @@ def asset_inventory():
                 "destinationKnown": False,
                 "independent": False,
                 "coverage": "missing",
-                "note": "Redundancy, snapshots, synchronization, or a migrated copy are not a demonstrated recoverable backup.",
+                "note": "RAID, snapshots, synchronization, or a migrated SSD copy are not a demonstrated recoverable backup.",
             }
         )
     return {

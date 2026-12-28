@@ -646,7 +646,10 @@ def test_migration_and_backup_inventory_do_not_claim_completion():
     assert migration["backupEvidence"] == "missing"
     inventory = ops_backup.asset_inventory()
     assert inventory["covered"] == 0
-    assert inventory["required"] == 10
+    assert inventory["required"] == 13
+    assert all(row["backupExists"] is False for row in inventory["assets"])
+    assert all(row["restoreDemonstrated"] is False for row in inventory["assets"])
+    assert all(row["destinationIndependent"] is False for row in inventory["assets"])
     assert all(row["coverage"] == "missing" for row in inventory["assets"])
     assert all(row["restoreTestKnown"] is False for row in inventory["assets"])
 
@@ -662,3 +665,101 @@ def test_butter_prometheus_conflict_is_shown(monkeypatch):
     assert conflict["sources"]["butter"] == "offline"
     assert conflict["sources"]["prometheus"] == "online"
     assert "silently" in conflict["note"]
+    assert result["independent"]["conflictCount"] >= 1
+    assert result["independent"]["applicationCorrectness"] == "unverified"
+
+
+def test_gatus_receipt_handoff_is_bounded_and_fail_closed(tmp_path):
+    import ops_handoff
+
+    rows = [
+        {
+            "name": "bertha-reachability",
+            "results": [{"success": True, "timestamp": "2026-12-28T23:40:58.942807404Z"}],
+        },
+        {
+            "name": "prometheus-ready",
+            "results": [{"success": True, "timestamp": "2026-12-28T23:40:59.165744459Z"}],
+        },
+    ]
+    observations = ops_gatus.from_statuses(rows, commissioned=True, source="gatus-live", fixture=False)
+    receipt = ops_handoff.wrap_observations(
+        observations,
+        collector_id="test-collector",
+        source_host="errand-wolfe",
+        provenance="independent-collector",
+    )
+    path = tmp_path / "gatus-receipt.json"
+    ops_handoff.publish_atomic(path, receipt)
+    loaded = ops_handoff.load(path, now=ops_gatus.from_statuses(rows)["observations"][0]["observedAt"] + 10)
+    assert loaded["schema"] == "gamehendge.gatus.receipt.v1"
+    assert loaded["state"] == "ok"
+    assert loaded["sourceBind"] == "127.0.0.1:8080"
+    untrusted = dict(receipt)
+    untrusted["provenance"] = "lan-anonymous"
+    assert ops_handoff.validate(untrusted)["state"] == "untrusted-provenance"
+    missing = ops_handoff.load(tmp_path / "absent.json")
+    assert missing["state"] == "unavailable"
+
+
+def test_verified_butter_receipt_maps_and_preserves_conflict():
+    raw = {
+        "schema_name": "butter.receipt.v1",
+        "task_id": "live-time",
+        "completed_at": "2026-12-28T23:41:48.260484Z",
+        "request": {
+            "capability_name": "time.status",
+            "capability_version": "1.0.0",
+            "target": "olesteamy",
+        },
+        "context": {"requesting_identity": "local:sempervent:uid=1000@errand-wolfe", "target": "olesteamy"},
+        "authorization": {"allowed": True, "reason": "authorized R1 remote observation"},
+        "verification": {"passed": True},
+        "execution": {
+            "payload": {
+                "timezone_conflict": True,
+                "timezone_conflict_detail": "timedatectl=America/New_York, localtime=America/New_York, etc_timezone=Etc/UTC",
+                "collected_at": "2026-12-28T23:41:48.211162Z",
+            }
+        },
+    }
+    loaded = ops_inventory.load_payload(
+        {"schema": "butter.receipt.v1", "receipts": [raw]},
+        now=ops_inventory._unix("2026-12-28T23:41:50Z"),
+    )
+    assert len(loaded["receipts"]) == 1
+    receipt = loaded["receipts"][0]
+    assert receipt["capability"] == "time.status"
+    assert receipt["executionHost"] == "errand-wolfe"
+    assert receipt["observedHost"] == "olesteamy"
+    assert receipt["conflictingObservations"]
+    compared = ops_inventory.compare_prometheus(loaded, {"targets": []})
+    assert compared["conflicts"]
+    stale = ops_inventory.load_payload(
+        {"schema": "butter.receipt.v1", "receipts": [raw]},
+        now=ops_inventory._unix("2026-12-28T23:50:00Z"),
+    )
+    assert stale["receipts"] == []
+    assert stale["staleReceipts"]
+    replay = ops_inventory.load_payload(
+        {"schema": "butter.receipt.v1", "receipts": [raw, raw]},
+        now=ops_inventory._unix("2026-12-28T23:41:50Z"),
+    )
+    assert len(replay["receipts"]) == 1
+    assert any(row.get("reason") == "replayed receipt" for row in replay["unsupported"])
+
+
+def test_independent_view_keeps_gatus_when_prometheus_unavailable(monkeypatch):
+    monkeypatch.setattr(ops, "forecasts", lambda snapshot, policy: {})
+    monkeypatch.setattr(ops, "history", lambda snapshot, policy: snapshot.get("history") or {})
+    data = ops_fixture.scenario("gatus-prometheus-unavailable")
+    data["sourceFailure"] = "prometheus"
+    data["degraded"] = True
+    result = ops.evaluate(data, persist=False)
+    assert result["independent"]["prometheus"]["state"] == "unavailable"
+    assert result["independent"]["gatus"]["available"] is True
+    assert result["gatus"]["interpretation"]["state"] == "BERTHA ONLINE / PROMETHEUS UNAVAILABLE"
+    assert "prometheus" not in result["independent"]["remainingSources"]
+    assert "gatus" in result["independent"]["remainingSources"]
+    assert result["independent"]["synthetic"] is True
+    assert "SYNTHETIC" in result["independent"]["note"]

@@ -16,6 +16,7 @@ import ops_incidents
 import ops_inventory
 import ops_maint
 import ops_migration
+import ops_observe
 import ops_policy
 import ops_resources
 import ops_rules
@@ -569,6 +570,9 @@ def evaluate(snapshot, persist=True, db=None):
             gatus, desired_bertha=desired_bertha, now=snapshot.get("at")
         )
         result["inventory"] = ops_inventory.compare_prometheus(inventory, snapshot)
+        result["independent"] = ops_observe.summarize(
+            snapshot, result["gatus"], result["inventory"], now=snapshot.get("at")
+        )
         result["migration"] = ops_migration.current()
         result["degraded"] = bool(snapshot.get("degraded") or snapshot.get("sourceFailure"))
         result["sourceFailure"] = snapshot.get("sourceFailure")

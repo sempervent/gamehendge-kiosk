@@ -27,9 +27,11 @@ jobs:
       - name: Contract and fixture checks
         run: |
           python - <<'PY'
-          import ops_gatus, ops_inventory, ops_fixture
+          import ops_gatus, ops_inventory, ops_fixture, ops_handoff, ops_observe
           assert ops_gatus.SCHEMA == "gamehendge.gatus.v1"
+          assert ops_handoff.SCHEMA == "gamehendge.gatus.receipt.v1"
           assert ops_inventory.SCHEMA == "gamehendge.inventory.receipt.v1"
+          assert ops_observe.SCHEMA == "gamehendge.independent.observation.v1"
           for name in ops_fixture.SCENARIOS:
               data = ops_fixture.scenario(name)
               assert data["synthetic"] is True

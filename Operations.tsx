@@ -30,7 +30,8 @@ export type Operations={
  thermal?:{hosts?:ThermalHost[]};gatus?:{commissioned?:boolean;note?:string;fixture?:boolean;interpretation?:{state?:string;note?:string;applicationHealth?:string;applicationNote?:string}};
  migration?:{state?:string;pilot?:string;complete?:boolean;note?:string};
  backupInventory?:{covered?:number;required?:number;note?:string};
- inventory?:{fixture?:boolean;note?:string;conflicts?:{resourceId?:string;note?:string}[];receipts?:{hostId?:string;verificationStatus?:string;observedAvailability?:string}[]};
+ inventory?:{fixture?:boolean;note?:string;conflicts?:{resourceId?:string;note?:string}[];receipts?:{hostId?:string;verificationStatus?:string;observedAvailability?:string}[];staleReceipts?:{hostId?:string;freshness?:string}[]};
+ independent?:{synthetic?:boolean;prometheus?:{state?:string;ageSeconds?:number};gatus?:{state?:string;freshness?:string;ageSeconds?:number};butter?:{freshness?:string;currentReceipts?:number;staleReceipts?:number;verifiedHostIds?:string[];ageSeconds?:number};reachability?:{bertha?:string;prometheusReady?:string;homeAssistantHttp?:string;piholeDns?:string};applicationReadiness?:{console?:string};applicationCorrectness?:string;conflictCount?:number;remainingSources?:string[];unverified?:string[];note?:string};
  degraded?:boolean;sourceFailure?:string|null;lastSuccessfulAt?:number;synthetic?:boolean;fixtureLabel?:string;scenario?:string
 }
 const age=(s:number)=>!Number.isFinite(s)||s<0?'—':s>=86400?Math.floor(s/86400)+'d':s>=3600?Math.floor(s/3600)+'h':s>=60?Math.floor(s/60)+'m':Math.floor(s)+'s'
@@ -63,6 +64,17 @@ export function Operations({data,now,open,openQueue,compact}:{data?:Operations;n
    <span>Migration {data.migration?.state||'unknown'}</span>
    <span>Backup restore {data.backupInventory?.covered??0}/{data.backupInventory?.required??0}</span>
    {(data.inventory?.conflicts||[]).length?<span>Conflicts {(data.inventory?.conflicts||[]).length}</span>:null}
+  </div>
+  <div className="observe">
+   <span>{data.synthetic||data.independent?.synthetic?'SYNTHETIC':(data.degraded?'Prometheus unavailable':'Prometheus live')}</span>
+   <span>Reach {data.independent?.reachability?.bertha||'unverified'}</span>
+   <span>Ready {data.independent?.reachability?.prometheusReady||'unverified'}</span>
+   <span>Correct {data.independent?.applicationCorrectness||'unverified'}</span>
+   <span>Gatus {data.independent?.gatus?.freshness||'absent'}{data.independent?.gatus?.ageSeconds!=null?` ${age(data.independent.gatus.ageSeconds)}`:''}</span>
+   <span>BUTTER {data.independent?.butter?.freshness||'absent'}{(data.independent?.butter?.staleReceipts||0)+(data.independent?.butter?.currentReceipts||0)?` ${(data.independent?.butter?.currentReceipts||0)+(data.independent?.butter?.staleReceipts||0)}`:''}</span>
+   <span>Identity {(data.independent?.butter?.verifiedHostIds||[])[0]||'unverified'}</span>
+   <span>Remain {(data.independent?.remainingSources||[]).join('+')||'none'}</span>
+   {(data.independent?.conflictCount||0)>0?<span>Conflict {data.independent?.conflictCount}</span>:<span>Unverified</span>}
   </div>
   <div className="oplist">{shown.length?shown.map(row=><button key={row.id} onClick={()=>open(row.id)}><b className={tone(row.severity)}>{row.severity}</b><span>{row.title}</span><small>{row.queue} · {(row.actions||[])[0]||row.state} · {age(now-(row.firstObserved||now))}</small></button>):<article><h2>No actionable incidents</h2><p>Normal observed operation. Coverage limitations remain listed below.</p></article>}</div>
   <article className="opnote"><div><h2>{top?top.title:'Coverage'}</h2><small>{total>shown.length?`Showing ${shown.length} of ${total} unresolved findings. `:''}{top?(top.actions||[])[0]||(top.evidence||[])[0]:(data.limitations||[])[0]}</small></div>{openQueue&&total>0?<button className="queueopen" onClick={openQueue}>Open complete queue</button>:null}</article>

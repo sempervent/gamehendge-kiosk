@@ -97,7 +97,7 @@ def base_snapshot(now=1_798_385_200):
     stats["storage"] = {"kioskAt": now - 40, "kioskSmartAt": now - 40}
     return {
         "at": now,
-        "release": "0.7.1",
+        "release": "0.8.0",
         "displayTimezone": "America/New_York",
         "synthetic": True,
         "scenario": "normal",
@@ -225,19 +225,29 @@ def scenario(name, now=1_798_385_200):
         data["gatus"] = {
             "schema": "gamehendge.gatus.v1",
             "commissioned": False,
+            "source": "fixture",
             "fixture": True,
             "observations": [
                 {
-                    "resourceId": "host:olesteamy",
-                    "host": "olesteamy",
-                    "check": "availability",
-                    "status": "unknown",
+                    "resourceId": "host:bertha",
+                    "host": "bertha",
+                    "check": "connectivity",
+                    "status": "up",
                     "observedAt": now - 30,
                     "provenance": "synthetic-gatus-fixture",
                     "fixture": True,
-                }
+                },
+                {
+                    "resourceId": "service:prometheus",
+                    "host": "bertha",
+                    "check": "prometheus-ready",
+                    "status": "down",
+                    "observedAt": now - 30,
+                    "provenance": "synthetic-gatus-fixture",
+                    "fixture": True,
+                },
             ],
-            "note": "Synthetic Gatus fixture. Not live independent monitoring.",
+            "note": "SYNTHETIC Gatus fixture. Not live independent monitoring.",
         }
         data["fixtureLabel"] = "SYNTHETIC · Prometheus unavailable · fleet is not confirmed down"
         return data
