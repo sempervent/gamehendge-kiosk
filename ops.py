@@ -15,6 +15,7 @@ import ops_gatus
 import ops_incidents
 import ops_inventory
 import ops_maint
+import ops_migration
 import ops_policy
 import ops_resources
 import ops_rules
@@ -76,7 +77,7 @@ def forecasts(snapshot, policy):
             if not ops_eval.valid_forecast_key(key):
                 continue
             found[key] = ops_forecast.linear_trend(
-                _series_samples(series), min_samples, min_hours
+                _series_samples(series), min_samples, min_hours, unit="kib"
             )
         for series in _range(
             "gamehendge_kiosk_pool_size_bytes - gamehendge_kiosk_pool_free_bytes",
@@ -558,9 +559,17 @@ def evaluate(snapshot, persist=True, db=None):
         result["fleet"] = fleet
         result["maintenance"] = ops_maint.public_view(maintenance)
         result["backup"] = backup
+        result["backupInventory"] = ops_backup.asset_inventory()
         result["thermal"] = thermal
-        result["gatus"] = ops_gatus.with_interpretation(gatus)
-        result["inventory"] = inventory
+        desired_bertha = "in-service"
+        bertha = next((row for row in (fleet.get("hosts") or []) if row.get("host") == "bertha"), None)
+        if bertha and bertha.get("desiredState") == "intentionally-offline":
+            desired_bertha = "intentionally-offline"
+        result["gatus"] = ops_gatus.with_interpretation(
+            gatus, desired_bertha=desired_bertha, now=snapshot.get("at")
+        )
+        result["inventory"] = ops_inventory.compare_prometheus(inventory, snapshot)
+        result["migration"] = ops_migration.current()
         result["degraded"] = bool(snapshot.get("degraded") or snapshot.get("sourceFailure"))
         result["sourceFailure"] = snapshot.get("sourceFailure")
         result["lastSuccessfulAt"] = snapshot.get("lastSuccessfulAt")

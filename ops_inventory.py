@@ -205,6 +205,36 @@ def load_payload(raw):
     return _assemble(rows, fixture)
 
 
+def compare_prometheus(payload, snapshot):
+    payload = dict(payload or empty())
+    conflicts = list(payload.get("conflicts") or [])
+    hosts = {}
+    for target in (snapshot or {}).get("targets") or []:
+        if target.get("job") == "node-exporter":
+            hosts[target.get("host")] = target.get("state")
+    for receipt in payload.get("receipts") or []:
+        host = str(receipt.get("resourceId") or "").removeprefix("host:")
+        observed = receipt.get("observedAvailability")
+        prom = hosts.get(host)
+        if observed in ("online", "offline", "up", "down") and prom in ("up", "down"):
+            mapped = "online" if prom == "up" else "offline"
+            observed_norm = "online" if observed in ("online", "up") else "offline"
+            if observed_norm != mapped:
+                conflicts.append(
+                    {
+                        "resourceId": receipt.get("resourceId"),
+                        "capability": receipt.get("capability"),
+                        "sources": {
+                            "butter": observed_norm,
+                            "prometheus": mapped,
+                        },
+                        "note": "BUTTER and Prometheus disagree. Neither source is selected silently.",
+                    }
+                )
+    payload["conflicts"] = conflicts
+    return payload
+
+
 def load(path=None):
     configured = path or os.getenv("INVENTORY_RECEIPTS")
     if not configured:

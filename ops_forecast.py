@@ -17,7 +17,13 @@ def _clean(samples):
     return rows
 
 
-def linear_trend(samples, min_samples=8, min_hours=6):
+ABSOLUTE_FLOOR = {
+    "bytes": 1 << 30,
+    "kib": 1 << 20,
+}
+
+
+def linear_trend(samples, min_samples=8, min_hours=6, unit="bytes"):
     rows = _clean(samples)
     if len(rows) < min_samples:
         return {
@@ -46,26 +52,42 @@ def linear_trend(samples, min_samples=8, min_hours=6):
     ss_res = sum((v - f) ** 2 for (_, v), f in zip(rows, fitted))
     r2 = 1 - ss_res / ss_tot if ss_tot else 1
     daily = slope * 86400
-    if abs(daily) < max(1.0, abs(mean_v) * 0.001):
+    window_change = rows[-1][1] - rows[0][1]
+    relative_daily = daily / mean_v if mean_v else None
+    floor = ABSOLUTE_FLOOR.get(unit, ABSOLUTE_FLOOR["bytes"])
+    relative_flat = abs(daily) < max(1.0, abs(mean_v) * 0.001)
+    absolute_significant = abs(window_change) >= floor
+    if relative_flat and not absolute_significant:
         kind = "flat"
     elif daily > 0:
         kind = "increasing"
-    else:
+    elif daily < 0:
         kind = "decreasing"
+    else:
+        kind = "flat"
     if r2 < 0.4 and kind != "flat":
         kind = "unstable"
+    exhaustion_supported = (
+        kind == "increasing" and r2 >= 0.4 and span >= min_hours * 3600 and daily > 0
+    )
     return {
         "status": "ok",
         "kind": kind,
         "samples": n,
         "hours": span / 3600,
         "dailyChange": daily,
+        "windowChange": window_change,
+        "relativeDailyFraction": relative_daily,
+        "absoluteSignificant": absolute_significant,
+        "unit": unit,
         "r2": r2,
         "latest": rows[-1][1],
+        "exhaustionSupported": exhaustion_supported,
         "assumptions": [
             "Linear trend over the observed window",
             "No future workload change is assumed",
             "This is an estimate, not a guaranteed exhaustion time",
+            "A large absolute change is not treated as flat merely because the volume is large",
         ],
     }
 

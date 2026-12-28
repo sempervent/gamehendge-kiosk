@@ -118,3 +118,43 @@ def classify_home_assistant(entities, scrape_up):
         "unavailableSensors": [row.get("entity") for row in unavailable],
         "note": "Unavailable Home Assistant backup sensors do not prove Home Assistant itself is unavailable.",
     }
+
+
+ASSETS = (
+    "olesteamy-kiosk-configuration",
+    "bertha-compose-configuration",
+    "bertha-application-data",
+    "bertha-docker-named-volumes",
+    "prometheus-configuration-and-data",
+    "mcgrupp-datasets",
+    "tela-critical-data",
+    "home-assistant",
+    "pi-hole-configuration",
+    "butter-operational-configuration",
+)
+
+
+def asset_inventory():
+    rows = []
+    for asset in ASSETS:
+        rows.append(
+            {
+                "asset": asset,
+                "backupRequired": True,
+                "policyKnown": False,
+                "lastSuccessfulBackupKnown": False,
+                "integrityVerificationKnown": False,
+                "restoreTestKnown": False,
+                "destinationKnown": False,
+                "independent": False,
+                "coverage": "missing",
+                "note": "Redundancy, snapshots, synchronization, or a migrated copy are not a demonstrated recoverable backup.",
+            }
+        )
+    return {
+        "schema": "gamehendge.backup.inventory.v1",
+        "assets": rows,
+        "covered": 0,
+        "required": len(rows),
+        "note": "No asset currently has demonstrated restore evidence. Collection must not execute backup jobs from the kiosk.",
+    }

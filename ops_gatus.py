@@ -108,6 +108,10 @@ STATES = (
     "OBSERVATION UNKNOWN",
 )
 
+APPLICATION_UNVERIFIED = (
+    "Application health is unverified. Host or service checks are not console correctness."
+)
+
 
 def _status_map(observations):
     found = {}
@@ -116,51 +120,148 @@ def _status_map(observations):
     return found
 
 
+def _with_application(result):
+    result = dict(result)
+    result["applicationHealth"] = "unverified"
+    result["applicationNote"] = APPLICATION_UNVERIFIED
+    return result
+
+
 def interpret(payload, *, desired_bertha="in-service", now=None, max_age=300):
     payload = payload or empty()
-    if payload.get("source") == "absent" and not payload.get("observations"):
-        return {
-            "state": "GATUS UNAVAILABLE",
-            "note": "Independent monitor observations are absent. This is not proof that Bertha is down.",
-        }
+    if not payload.get("observations") and payload.get("source") in (None, "absent", "fixture"):
+        return _with_application(
+            {
+                "state": "GATUS UNAVAILABLE",
+                "note": "Independent monitor observations are absent. This is not proof that Bertha is down.",
+            }
+        )
     observations = payload.get("observations") or []
     stamps = [row.get("observedAt") for row in observations if row.get("observedAt") is not None]
     if now is not None and stamps:
         try:
             age = now - max(float(stamp) for stamp in stamps)
         except (TypeError, ValueError):
-            return {"state": "OBSERVATION UNKNOWN", "note": "Independent observation timestamps are invalid."}
+            return _with_application(
+                {"state": "OBSERVATION UNKNOWN", "note": "Independent observation timestamps are invalid."}
+            )
         if age > max_age:
-            return {"state": "OBSERVATION STALE", "note": "Independent observations are older than the freshness limit."}
+            return _with_application(
+                {
+                    "state": "OBSERVATION STALE",
+                    "note": "Independent observations are older than the freshness limit.",
+                }
+            )
     statuses = _status_map(observations)
     bertha = statuses.get("connectivity") or statuses.get("host:bertha") or "unknown"
     prometheus = statuses.get("prometheus-ready") or statuses.get("service:prometheus") or "unknown"
     if desired_bertha == "intentionally-offline":
-        return {
-            "state": "BERTHA INTENTIONALLY OFFLINE",
-            "note": "Desired state is intentionally offline. Reachability checks are interpreted against that intent.",
-        }
+        return _with_application(
+            {
+                "state": "BERTHA INTENTIONALLY OFFLINE",
+                "note": "Desired state is intentionally offline. Reachability checks are interpreted against that intent.",
+            }
+        )
     if bertha in ("unknown", ""):
-        return {"state": "OBSERVATION UNKNOWN", "note": "Bertha connectivity is unknown."}
+        return _with_application({"state": "OBSERVATION UNKNOWN", "note": "Bertha connectivity is unknown."})
     if bertha in ("down", "fail", "failed", "unreachable"):
-        return {"state": "BERTHA UNREACHABLE", "note": "Independent check reports Bertha unreachable."}
+        return _with_application(
+            {"state": "BERTHA UNREACHABLE", "note": "Independent check reports Bertha unreachable."}
+        )
     if prometheus in ("down", "fail", "failed", "unavailable"):
-        return {
-            "state": "BERTHA ONLINE / PROMETHEUS UNAVAILABLE",
-            "note": "Host connectivity succeeded. Prometheus readiness failed.",
-        }
+        return _with_application(
+            {
+                "state": "BERTHA ONLINE / PROMETHEUS UNAVAILABLE",
+                "note": "Host connectivity succeeded. Prometheus readiness failed.",
+            }
+        )
     if bertha in ("up", "ok", "success", "healthy") and prometheus in ("up", "ok", "success", "healthy"):
-        return {
-            "state": "BERTHA ONLINE / PROMETHEUS ONLINE",
-            "note": "Independent checks report Bertha reachable and Prometheus ready.",
-        }
-    return {"state": "OBSERVATION UNKNOWN", "note": "Independent observations are incomplete."}
+        return _with_application(
+            {
+                "state": "BERTHA ONLINE / PROMETHEUS ONLINE",
+                "note": "Independent checks report Bertha reachable and Prometheus ready. Console application health remains unverified.",
+            }
+        )
+    return _with_application({"state": "OBSERVATION UNKNOWN", "note": "Independent observations are incomplete."})
 
 
 def with_interpretation(payload, **kwargs):
     loaded = dict(payload or empty())
     loaded["interpretation"] = interpret(loaded, **kwargs)
     return loaded
+
+
+CHECK_MAP = {
+    "bertha-reachability": ("host:bertha", "bertha", "connectivity"),
+    "prometheus-ready": ("service:prometheus", "bertha", "prometheus-ready"),
+    "olesteamy-reachability": ("host:olesteamy", "olesteamy", "connectivity"),
+    "pihole-dns": ("service:pihole-dns", "pi-hole", "dns-resolution"),
+    "home-assistant-http": ("service:home-assistant", "multibeast", "http-availability"),
+    "tela-smb": ("host:tela", "tela", "reachability"),
+    "mcgrupp-ssh": ("host:mcgrupp", "mcgrupp", "reachability"),
+    "gateway-reachability": ("network:gateway", "gateway", "connectivity"),
+}
+
+
+def from_statuses(rows, *, commissioned=True, source="gatus-live", fixture=False, fetched_at=None):
+    observations = []
+    for row in rows or []:
+        name = row.get("name")
+        mapped = CHECK_MAP.get(name)
+        if not mapped:
+            continue
+        results = row.get("results") or []
+        last = results[-1] if results else {}
+        stamp = last.get("timestamp") or fetched_at
+        unix = None
+        if isinstance(stamp, (int, float)):
+            unix = float(stamp)
+        elif isinstance(stamp, str) and stamp:
+            try:
+                from datetime import datetime
+
+                unix = datetime.fromisoformat(stamp.replace("Z", "+00:00")).timestamp()
+            except ValueError:
+                unix = None
+        success = last.get("success")
+        status = "unknown" if success is None else ("up" if success else "down")
+        resource, host, check = mapped
+        note = "Endpoint availability is not application correctness."
+        if name == "olesteamy-reachability":
+            note = "OleSteamy SSH reachability. Console application health is unverified because production binds loopback only."
+        elif name == "home-assistant-http":
+            note = "Home Assistant HTTP availability. Automation correctness is unverified."
+        elif name == "tela-smb":
+            note = "Tela SMB reachability. QNAP vendor health is unverified by this check."
+        elif name == "mcgrupp-ssh":
+            note = "McGrupp SSH reachability. ZFS health is unverified by this check."
+        elif name.endswith("reachability"):
+            note = "Host-level reachability. Application health is unverified."
+        observations.append(
+            {
+                "resourceId": resource,
+                "host": host,
+                "check": check,
+                "status": status,
+                "observedAt": unix,
+                "provenance": source,
+                "fixture": fixture,
+                "note": note,
+            }
+        )
+    payload = {
+        "schema": SCHEMA,
+        "commissioned": bool(commissioned) and not fixture,
+        "source": source,
+        "fixture": fixture,
+        "observations": observations,
+        "note": (
+            "Synthetic Gatus fixture. Not live independent monitoring."
+            if fixture
+            else "Live Gatus observations fetched over the trusted operations path."
+        ),
+    }
+    return validate(payload)
 
 
 def load(path=None):

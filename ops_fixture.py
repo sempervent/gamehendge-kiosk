@@ -18,6 +18,14 @@ SCENARIOS = (
     "clock-timezone",
     "stale-observations",
     "missing-collectors",
+    "conflicting-butter-prometheus",
+    "gatus-bertha-prometheus-online",
+    "gatus-prometheus-unavailable",
+    "gatus-bertha-unreachable",
+    "gatus-bertha-intentional-offline",
+    "gatus-stale",
+    "gatus-unavailable",
+    "gatus-application-unverified",
 )
 
 
@@ -396,6 +404,89 @@ def scenario(name, now=1_798_385_200):
     if name == "missing-collectors":
         data["targets"] = [row for row in data["targets"] if row["job"] != "qnap"]
         data["fixtureLabel"] = "SYNTHETIC · Missing collectors"
+        return data
+    if name == "conflicting-butter-prometheus":
+        data["inventoryReceipts"] = {
+            "schema": "gamehendge.inventory.receipt.v1",
+            "fixture": True,
+            "receipts": [
+                {
+                    "resourceId": "host:bertha",
+                    "hostId": "fixture-bertha",
+                    "observedAt": now,
+                    "capability": "host.health",
+                    "capabilityVersion": "1",
+                    "receiptId": "fixture-conflict-bertha",
+                    "verificationStatus": "passed",
+                    "provenance": "synthetic-butter-fixture",
+                    "observedAvailability": "offline",
+                    "fixture": True,
+                }
+            ],
+        }
+        data["fixtureLabel"] = "SYNTHETIC · Conflicting BUTTER and Prometheus evidence"
+        return data
+    if name.startswith("gatus-"):
+        observations = [
+            {
+                "resourceId": "host:bertha",
+                "host": "bertha",
+                "check": "connectivity",
+                "status": "up",
+                "observedAt": now,
+                "provenance": "synthetic-gatus-fixture",
+                "fixture": True,
+            },
+            {
+                "resourceId": "service:prometheus",
+                "host": "bertha",
+                "check": "prometheus-ready",
+                "status": "up",
+                "observedAt": now,
+                "provenance": "synthetic-gatus-fixture",
+                "fixture": True,
+            },
+        ]
+        if name == "gatus-prometheus-unavailable":
+            observations[1]["status"] = "down"
+        elif name == "gatus-bertha-unreachable":
+            observations[0]["status"] = "down"
+            observations[1]["status"] = "unknown"
+        elif name == "gatus-stale":
+            for row in observations:
+                row["observedAt"] = now - 900
+        data["gatus"] = {
+            "schema": "gamehendge.gatus.v1",
+            "commissioned": False,
+            "source": "fixture",
+            "fixture": True,
+            "observations": observations,
+            "note": "SYNTHETIC Gatus state. Not live independent monitoring.",
+        }
+        if name == "gatus-bertha-intentional-offline":
+            data["expectedOffline"] = ["bertha"]
+            data["maintenanceRegister"] = [
+                {
+                    "id": "maint:bertha:intentional",
+                    "target": "bertha",
+                    "reason": "SYNTHETIC intentional offline",
+                    "state": "in-progress",
+                }
+            ]
+        if name == "gatus-unavailable":
+            data["gatus"] = {
+                "schema": "gamehendge.gatus.v1",
+                "commissioned": False,
+                "source": "absent",
+                "fixture": True,
+                "observations": [],
+                "note": "SYNTHETIC Gatus unavailable. Not live independent monitoring.",
+            }
+        if name == "gatus-application-unverified":
+            data["gatus"]["note"] = (
+                "SYNTHETIC Gatus host checks succeeded. Console application health is unverified."
+            )
+        data["fixtureLabel"] = f"SYNTHETIC · {name}"
         return data
     raise ValueError(f"Unknown scenario {name}")
 

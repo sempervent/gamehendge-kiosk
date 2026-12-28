@@ -559,3 +559,106 @@ def test_failed_receipt_fixture_is_not_live_inventory():
     assert loaded["receipts"] == []
     assert loaded["unsupported"]
     assert data["synthetic"] is True
+
+
+def test_gatus_statuses_map_to_contract_and_keep_application_unverified():
+    rows = [
+        {
+            "name": "bertha-reachability",
+            "results": [{"success": True, "timestamp": "2026-12-28T23:25:58.942710411Z"}],
+        },
+        {
+            "name": "prometheus-ready",
+            "results": [{"success": True, "timestamp": "2026-12-28T23:25:59.16600215Z"}],
+        },
+        {
+            "name": "olesteamy-reachability",
+            "results": [{"success": True, "timestamp": "2026-12-28T23:25:59.386755316Z"}],
+        },
+        {"name": "unknown-check", "results": [{"success": True, "timestamp": 1}]},
+    ]
+    live = ops_gatus.from_statuses(rows, commissioned=True, source="gatus-live", fixture=False)
+    assert live["schema"] == "gamehendge.gatus.v1"
+    assert live["commissioned"] is True
+    assert live["fixture"] is False
+    assert {row["check"] for row in live["observations"]} == {
+        "connectivity",
+        "prometheus-ready",
+    }
+    ole = next(row for row in live["observations"] if row["host"] == "olesteamy")
+    assert "unverified" in ole["note"]
+    interpreted = ops_gatus.interpret(live, now=live["observations"][0]["observedAt"] + 10)
+    assert interpreted["state"] == "BERTHA ONLINE / PROMETHEUS ONLINE"
+    assert interpreted["applicationHealth"] == "unverified"
+    fixture = ops_gatus.from_statuses(rows, commissioned=True, source="fixture", fixture=True)
+    assert fixture["commissioned"] is False
+    assert fixture["fixture"] is True
+
+
+def test_gatus_fixture_states_are_distinct(monkeypatch):
+    monkeypatch.setattr(ops, "forecasts", lambda snapshot, policy: {})
+    monkeypatch.setattr(ops, "history", lambda snapshot, policy: snapshot.get("history") or {})
+    expected = {
+        "gatus-bertha-prometheus-online": "BERTHA ONLINE / PROMETHEUS ONLINE",
+        "gatus-prometheus-unavailable": "BERTHA ONLINE / PROMETHEUS UNAVAILABLE",
+        "gatus-bertha-unreachable": "BERTHA UNREACHABLE",
+        "gatus-bertha-intentional-offline": "BERTHA INTENTIONALLY OFFLINE",
+        "gatus-unavailable": "GATUS UNAVAILABLE",
+        "gatus-stale": "OBSERVATION STALE",
+        "gatus-application-unverified": "BERTHA ONLINE / PROMETHEUS ONLINE",
+    }
+    for name, state in expected.items():
+        data = ops_fixture.scenario(name)
+        result = ops.evaluate(data, persist=False)
+        assert result["gatus"]["fixture"] is True
+        assert result["gatus"]["commissioned"] is False
+        assert result["gatus"]["interpretation"]["state"] == state
+        assert result["gatus"]["interpretation"]["applicationHealth"] == "unverified"
+        assert "SYNTHETIC" in result["fixtureLabel"]
+
+
+def test_absolute_capacity_change_is_not_dismissed_as_flat():
+    import ops_forecast
+
+    # Large volume, small relative daily change, but ~60 GiB lost over the window.
+    samples = []
+    start = 10 * (1 << 40)
+    for hour in range(12):
+        samples.append((hour * 3600, start + hour * (5 * (1 << 30))))
+    trend = ops_forecast.linear_trend(samples, 8, 6, unit="bytes")
+    assert trend["status"] == "ok"
+    assert trend["absoluteSignificant"] is True
+    assert trend["kind"] != "flat"
+    kib_samples = [(hour * 3600, 10_667_119_704 - hour * 800_000) for hour in range(12)]
+    kib = ops_forecast.linear_trend(kib_samples, 8, 6, unit="kib")
+    assert kib["absoluteSignificant"] is True
+    assert kib["kind"] != "flat"
+
+
+def test_migration_and_backup_inventory_do_not_claim_completion():
+    import ops_backup
+    import ops_migration
+
+    migration = ops_migration.current()
+    assert migration["state"] == "planned"
+    assert migration["complete"] is False
+    assert migration["originalRetained"] is True
+    assert migration["backupEvidence"] == "missing"
+    inventory = ops_backup.asset_inventory()
+    assert inventory["covered"] == 0
+    assert inventory["required"] == 10
+    assert all(row["coverage"] == "missing" for row in inventory["assets"])
+    assert all(row["restoreTestKnown"] is False for row in inventory["assets"])
+
+
+def test_butter_prometheus_conflict_is_shown(monkeypatch):
+    monkeypatch.setattr(ops, "forecasts", lambda snapshot, policy: {})
+    monkeypatch.setattr(ops, "history", lambda snapshot, policy: snapshot.get("history") or {})
+    data = ops_fixture.scenario("conflicting-butter-prometheus")
+    result = ops.evaluate(data, persist=False)
+    assert result["inventory"]["fixture"] is True
+    assert result["inventory"]["conflicts"]
+    conflict = result["inventory"]["conflicts"][0]
+    assert conflict["sources"]["butter"] == "offline"
+    assert conflict["sources"]["prometheus"] == "online"
+    assert "silently" in conflict["note"]

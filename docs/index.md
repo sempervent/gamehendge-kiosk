@@ -134,7 +134,7 @@ Dashboard timestamps use America/New_York. Clock offset, timezone inventory and 
 
 ## Release 0.7.1
 
-Incident detail answers the operational questions. Storage opens on a known-store overview. Scrapes fit the rack display. Independent monitoring and inventory receipts remain fixture-only. Production upgrade instructions are in [release 0.7.1](release-0.7.1.md).
+Incident detail answers the operational questions. Storage opens on a known-store overview. Scrapes fit the rack display. Independent monitoring and inventory receipts remain fixture-only in production. Production upgrade instructions are in [release 0.7.1](release-0.7.1.md). Isolated preview work after 0.7.1 is documented in [Vigilia operations](vigilia-1228.md).
 
 ## Release 0.7.0
 

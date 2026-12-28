@@ -6,7 +6,7 @@ export type Incident={
  firstObserved?:number;lastObserved?:number;lastEvaluated?:number;occurrenceCount?:number;why?:string;limitations?:string[];
  classification?:string;what?:string;where?:string;whyMatters?:string;howKnown?:string;whatToDo?:string;howToVerify?:string;
  authorizationRequired?:boolean;diagnosticCommands?:string[];remediationNote?:string;trend?:string;
- forecast?:{status:string;reason?:string;kind?:string;hours?:number;dailyChange?:number;samples?:number};
+ forecast?:{status:string;reason?:string;kind?:string;hours?:number;dailyChange?:number;samples?:number;windowChange?:number;unit?:string};
  affected?:string[];scope?:string;freshness?:string;outcome?:string;related?:string[];unknownReason?:string;measuredAt?:number;evaluatedAt?:number;
  originalObservation?:string[];latestObservation?:string[];resolutionEvidence?:string[];recoveryCriteria?:string;recoveryTimestamp?:number;resolvedAt?:number;
  operatorRecord?:{status?:string;note?:string;at?:number}
@@ -27,14 +27,17 @@ export type Operations={
  queueSemantics?:{note?:string;uniqueUnresolved?:number};
  fleet?:{hosts?:FleetHost[];counts?:Record<string,number>;sourceFailure?:string|null;independentMonitoring?:{commissioned?:boolean;note?:string;fixture?:boolean}};
  maintenance?:Maintenance[];backup?:{hosts?:BackupHost[];homeAssistant?:{homeAssistant?:string;backupEvidence?:string;note?:string};backupEvidence?:string;restoreVerification?:string};
- thermal?:{hosts?:ThermalHost[]};gatus?:{commissioned?:boolean;note?:string;fixture?:boolean};
- inventory?:{fixture?:boolean;note?:string;receipts?:{hostId?:string;verificationStatus?:string;observedAvailability?:string}[]};
+ thermal?:{hosts?:ThermalHost[]};gatus?:{commissioned?:boolean;note?:string;fixture?:boolean;interpretation?:{state?:string;note?:string;applicationHealth?:string;applicationNote?:string}};
+ migration?:{state?:string;pilot?:string;complete?:boolean;note?:string};
+ backupInventory?:{covered?:number;required?:number;note?:string};
+ inventory?:{fixture?:boolean;note?:string;conflicts?:{resourceId?:string;note?:string}[];receipts?:{hostId?:string;verificationStatus?:string;observedAvailability?:string}[]};
  degraded?:boolean;sourceFailure?:string|null;lastSuccessfulAt?:number;synthetic?:boolean;fixtureLabel?:string;scenario?:string
 }
 const age=(s:number)=>!Number.isFinite(s)||s<0?'—':s>=86400?Math.floor(s/86400)+'d':s>=3600?Math.floor(s/3600)+'h':s>=60?Math.floor(s/60)+'m':Math.floor(s)+'s'
 const tone=(severity:string)=>severity==='P1'?'bad':severity==='P2'||severity==='P3'?'warn':''
 const whyText=(row:Incident)=>row.why&&row.why!=='This condition needs operator review.'?row.why:'This condition can hide a real fault or leave recovery unverified.'
 const humanBytes=(text:string)=>text.replace(/\b\d{10,}\b(?:\s*bytes)?/g, value=>{const n=Number(value.replace(/\s*bytes$/,'')); if(!Number.isFinite(n))return value; const i=Math.min(5,Math.max(0,Math.floor(Math.log2(n||1)/10))); return (n/1024**i).toFixed(i?2:0)+' '+['B','KiB','MiB','GiB','TiB','PiB'][i]})
+const windowChange=(value?:number,unit?:string)=>value==null||!Number.isFinite(value)?'':unit==='kib'?` · window change ${(value*1024/1024**3).toFixed(1)} GiB`:unit==='bytes'?` · window change ${(value/1024**3).toFixed(1)} GiB`:` · window change ${Math.round(value)} ${unit||''}`
 export function Operations({data,now,open,openQueue,compact}:{data?:Operations;now:number;open:(id:string)=>void;openQueue?:()=>void;compact?:boolean}){
  const counts=data?.counts||{}
  const queue=data?.queue||[]
@@ -55,6 +58,11 @@ export function Operations({data,now,open,openQueue,compact}:{data?:Operations;n
    <span>Resolved {(recon.recentlyResolved||[]).length}</span>
    <span>Maint records {(data.maintenance||[]).length}</span>
    <span>{data.degraded?'Prometheus stale':'Source live'}</span>
+   <span>{data.gatus?.interpretation?.state||(data.gatus?.commissioned?'Gatus live':'Gatus absent')}</span>
+   <span>{data.gatus?.interpretation?.applicationHealth==='unverified'?'App unverified':'App unknown'}</span>
+   <span>Migration {data.migration?.state||'unknown'}</span>
+   <span>Backup restore {data.backupInventory?.covered??0}/{data.backupInventory?.required??0}</span>
+   {(data.inventory?.conflicts||[]).length?<span>Conflicts {(data.inventory?.conflicts||[]).length}</span>:null}
   </div>
   <div className="oplist">{shown.length?shown.map(row=><button key={row.id} onClick={()=>open(row.id)}><b className={tone(row.severity)}>{row.severity}</b><span>{row.title}</span><small>{row.queue} · {(row.actions||[])[0]||row.state} · {age(now-(row.firstObserved||now))}</small></button>):<article><h2>No actionable incidents</h2><p>Normal observed operation. Coverage limitations remain listed below.</p></article>}</div>
   <article className="opnote"><div><h2>{top?top.title:'Coverage'}</h2><small>{total>shown.length?`Showing ${shown.length} of ${total} unresolved findings. `:''}{top?(top.actions||[])[0]||(top.evidence||[])[0]:(data.limitations||[])[0]}</small></div>{openQueue&&total>0?<button className="queueopen" onClick={openQueue}>Open complete queue</button>:null}</article>
@@ -93,7 +101,7 @@ export function IncidentDetail({row,now,back}:{row?:Incident;now:number;back:()=
    <p>Why it matters<em>{row.whyMatters||whyText(row)}</em></p>
    <p>How we know<em>{humanBytes(row.howKnown||(row.evidence||[])[0]||'No current observation is attached.')}</em></p>
    {(row.evidence||[]).slice(0,8).map(item=><p key={item}>{humanBytes(item)}</p>)}
-   {row.forecast&&<p>Forecast<em>{row.forecast.status==='ok'?`${row.forecast.kind} over ${row.forecast.hours?.toFixed(1)}h · ${row.forecast.samples||'?'} samples`:`unavailable · ${row.forecast.reason}`}</em></p>}
+   {row.forecast&&<p>Forecast<em>{row.forecast.status==='ok'?`${row.forecast.kind} over ${row.forecast.hours?.toFixed(1)}h · ${row.forecast.samples||'?'} samples${windowChange(row.forecast.windowChange,row.forecast.unit)}`:`unavailable · ${row.forecast.reason}`}</em></p>}
    {(row.limitations||[]).map(item=><p key={item}>Limitation<em>{item}</em></p>)}
    {(row.related||[]).length?<p>Related<em>{(row.related||[]).join(', ')}</em></p>:null}
    {row.originalObservation?.length?<p>Original<em>{row.originalObservation[0]}</em></p>:null}
