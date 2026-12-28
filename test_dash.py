@@ -312,6 +312,78 @@ def test_butter_receipt_fixture_is_labeled_synthetic(tmp_path):
     assert any(row.get("field") == "serial" for row in loaded["unsupported"])
 
 
+def _butter_observation(**overrides):
+    payload = {
+        "schema_version": "butter.observation.v1",
+        "receipt_schema": "butter.receipt.v1",
+        "capability_id": "host.inventory",
+        "capability_version": "1.0.0",
+        "stable_host_identity": {
+            "hostname": "olesteamy",
+            "machine_id": None,
+            "status": "unresolved",
+        },
+        "execution_host": "errand-wolfe",
+        "observed_host": "olesteamy",
+        "utc_observation_timestamp": "2026-12-27T16:00:00Z",
+        "verification_status": "passed",
+        "data_provenance": {
+            "mode": "verified-remote-receipt",
+            "source_task_id": "fixture-task",
+            "transport": "openssh",
+        },
+        "unsupported_observations": ["serial"],
+        "conflicting_evidence": [],
+        "observation_freshness": {"age_s": 1.0, "max_age_s": 60},
+        "authorization_outcome": {"allowed": True, "reason": "authorized R1 remote observation"},
+        "fixture": True,
+    }
+    payload.update(overrides)
+    return payload
+
+
+def test_butter_observation_adapter_accepts_verified_fixture():
+    loaded = ops_inventory.load_payload(
+        {"schema": "butter.observation.v1", "fixture": True, "observations": [_butter_observation()]}
+    )
+    assert loaded["fixture"] is True
+    assert "Not live" in loaded["note"]
+    assert len(loaded["receipts"]) == 1
+    receipt = loaded["receipts"][0]
+    assert receipt["capability"] == "host.inventory"
+    assert receipt["verificationStatus"] == "passed"
+    assert receipt["hostId"] == "olesteamy"
+    assert "serial" in receipt["unsupportedFields"]
+    assert "stable_host_identity" in receipt["unsupportedFields"]
+    assert receipt["provenance"]["executionHost"] == "errand-wolfe"
+
+
+def test_butter_observation_adapter_rejects_unverified_unauthorized_and_stale():
+    unverified = ops_inventory.load_payload(_butter_observation(verification_status="failed"))
+    unauthorized = ops_inventory.load_payload(
+        _butter_observation(authorization_outcome={"allowed": False, "reason": "denied"})
+    )
+    stale = ops_inventory.load_payload(
+        _butter_observation(observation_freshness={"age_s": 120, "max_age_s": 60})
+    )
+    malformed = ops_inventory.load_payload({"schema_version": "butter.observation.v0"})
+    for loaded in (unverified, unauthorized, stale, malformed):
+        assert loaded["receipts"] == []
+        assert loaded["unsupported"]
+
+
+def test_gatus_proposed_fixture_is_not_commissioned():
+    loaded = ops_gatus.validate(ops_gatus.proposed_fixture(now=1))
+    assert loaded["fixture"] is True
+    assert loaded["commissioned"] is False
+    assert {row["check"] for row in loaded["observations"]} >= {
+        "connectivity",
+        "prometheus-ready",
+        "console-api",
+        "dns-resolution",
+    }
+
+
 def test_gatus_fixture_is_not_commissioned(tmp_path):
     path = tmp_path / "gatus.json"
     path.write_text(
@@ -376,3 +448,114 @@ def test_fixture_scenarios_are_labeled():
         data = ops_fixture.scenario(name)
         assert data["synthetic"] is True
         assert "SYNTHETIC" in data["fixtureLabel"]
+
+
+def test_incident_brief_classifies_capacity_and_coverage():
+    import ops_brief
+
+    capacity = ops_brief.enrich(
+        {
+            "ruleId": "GH.CAP.VOLUME",
+            "title": "tela capacity pressure",
+            "host": "tela",
+            "resourceId": "volume:tela:tela",
+            "evidence": ["Used 91.3%"],
+            "actions": ["Inspect the largest consumers"],
+            "why": "Free space can exhaust.",
+            "recovery": "Utilization falls below recovery.",
+            "severity": "P2",
+            "queue": "Act now",
+            "state": "Active",
+        }
+    )
+    coverage = ops_brief.enrich(
+        {
+            "ruleId": "GH.QNAP.COVERAGE",
+            "title": "tela RAID telemetry unavailable",
+            "host": "tela",
+            "queue": "Improve monitoring",
+            "state": "Active",
+            "evidence": ["SNMP scrape is up"],
+        }
+    )
+    assert capacity["classification"] == "CAPACITY RISK"
+    assert capacity["what"] == "tela capacity pressure"
+    assert capacity["where"] == "tela"
+    assert "does not execute" in capacity["remediationNote"]
+    assert coverage["classification"] == "MISSING COVERAGE"
+
+
+def test_gatus_interpretation_distinguishes_prometheus_and_absence():
+    absent = ops_gatus.interpret(ops_gatus.empty())
+    assert absent["state"] == "GATUS UNAVAILABLE"
+    online = ops_gatus.interpret(
+        {
+            "schema": "gamehendge.gatus.v1",
+            "observations": [
+                {"check": "connectivity", "status": "up", "observedAt": 100},
+                {"check": "prometheus-ready", "status": "up", "observedAt": 100},
+            ],
+        },
+        now=110,
+    )
+    degraded = ops_gatus.interpret(
+        {
+            "schema": "gamehendge.gatus.v1",
+            "observations": [
+                {"check": "connectivity", "status": "up", "observedAt": 100},
+                {"check": "prometheus-ready", "status": "down", "observedAt": 100},
+            ],
+        },
+        now=110,
+    )
+    stale = ops_gatus.interpret(
+        {
+            "schema": "gamehendge.gatus.v1",
+            "observations": [{"check": "connectivity", "status": "up", "observedAt": 1}],
+        },
+        now=1000,
+        max_age=30,
+    )
+    assert online["state"] == "BERTHA ONLINE / PROMETHEUS ONLINE"
+    assert degraded["state"] == "BERTHA ONLINE / PROMETHEUS UNAVAILABLE"
+    assert stale["state"] == "OBSERVATION STALE"
+
+
+def test_replayed_receipts_are_rejected():
+    payload = {
+        "schema": "gamehendge.inventory.receipt.v1",
+        "fixture": True,
+        "receipts": [
+            {
+                "resourceId": "host:olesteamy",
+                "hostId": "olesteamy",
+                "observedAt": 1,
+                "capability": "host.inventory",
+                "capabilityVersion": "1",
+                "receiptId": "same",
+                "verificationStatus": "passed",
+                "provenance": "fixture",
+            },
+            {
+                "resourceId": "host:olesteamy",
+                "hostId": "olesteamy",
+                "observedAt": 2,
+                "capability": "host.health",
+                "capabilityVersion": "1",
+                "receiptId": "same",
+                "verificationStatus": "passed",
+                "provenance": "fixture",
+            },
+        ],
+    }
+    loaded = ops_inventory.load_payload(payload)
+    assert len(loaded["receipts"]) == 1
+    assert any(row.get("reason") == "replayed receipt" for row in loaded["unsupported"])
+
+
+def test_failed_receipt_fixture_is_not_live_inventory():
+    data = ops_fixture.scenario("failed-receipt")
+    loaded = ops_inventory.load_payload(data["inventoryReceipts"])
+    assert loaded["receipts"] == []
+    assert loaded["unsupported"]
+    assert data["synthetic"] is True

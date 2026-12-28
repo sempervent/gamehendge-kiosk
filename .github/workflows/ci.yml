@@ -1,0 +1,47 @@
+name: ci
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Backend tests
+        run: |
+          python -m pip install -r requirements-dev.txt
+          python -m pytest -q
+      - name: Frontend tests and production build
+        run: |
+          npm ci
+          npm test
+          npm run build
+      - name: Contract and fixture checks
+        run: |
+          python - <<'PY'
+          import ops_gatus, ops_inventory, ops_fixture
+          assert ops_gatus.SCHEMA == "gamehendge.gatus.v1"
+          assert ops_inventory.SCHEMA == "gamehendge.inventory.receipt.v1"
+          for name in ops_fixture.SCENARIOS:
+              data = ops_fixture.scenario(name)
+              assert data["synthetic"] is True
+          print("contracts and fixtures ok")
+          PY
+      - name: Secret and private configuration hygiene
+        run: |
+          if git ls-files | grep -E '(^|/)\.env$|ops-policy\.json$|\.sqlite$'; then
+            echo "Private configuration or incident databases must not be tracked."
+            exit 1
+          fi
+          if grep -R --exclude-dir=node_modules --exclude-dir=.git --exclude-dir=dist -nE 'BEGIN (RSA |OPENSSH |EC )?PRIVATE KEY' .; then
+            echo "Private key material must not be committed."
+            exit 1
+          fi

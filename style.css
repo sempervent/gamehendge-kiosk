@@ -38,7 +38,7 @@ button:disabled{opacity:1}
 .quick{font:600 13px var(--mono);padding:0 12px;height:38px;text-transform:uppercase;white-space:nowrap}
 .menu{color:var(--cyan)}
 main{overflow:auto;padding:9px 14px;scrollbar-color:#46605e #0a1315}
-main:has(.ops),main:has(.actions),main:has(.incident){padding:4px 14px}
+main:has(.ops),main:has(.actions),main:has(.incident),main:has(.storeover),main:has(.scrapes){padding:4px 14px}
 nav{display:grid;grid-template-columns:54px repeat(4,minmax(0,1fr)) 54px;padding:6px 14px;gap:6px;touch-action:pan-y;user-select:none;background:#10191c;border-top:2px solid #435555}
 nav button{font:600 16px var(--mono);text-transform:uppercase;letter-spacing:.5px}
 nav button[aria-label]{font:700 30px var(--mono);line-height:1;color:var(--cyan)}
@@ -96,10 +96,16 @@ main:has(.legend) .legend{margin-bottom:2px}
 .filters{display:flex;gap:6px;overflow:auto}
 .filters button{display:flex;min-height:44px;padding:0 12px;font:600 13px var(--mono);text-transform:uppercase}
 .incident{grid-template-columns:1fr 1.2fr 1.2fr}
-.incident article{overflow:auto}
-.incident p{display:grid;grid-template-columns:minmax(108px,38%) minmax(0,1fr);height:auto;min-height:28px;align-items:start;gap:10px}
+.incident article{overflow:auto;padding:6px 8px}
+.incident h2{font-size:14px;line-height:18px;margin-bottom:2px}
+.incident p{display:grid;grid-template-columns:minmax(78px,32%) minmax(0,1fr);height:auto;min-height:16px;align-items:start;gap:6px;font-size:11px}
 .incident em{white-space:normal;text-align:right;overflow-wrap:anywhere}
 .incident button,.queueopen{margin-top:8px;min-height:44px;height:44px;padding:0 14px}
+@media(min-height:501px){
+ .incident article{padding:9px 12px}
+ .incident h2{font-size:18px}
+ .incident p{min-height:22px;font-size:13px;grid-template-columns:minmax(92px,34%) minmax(0,1fr);gap:8px}
+}
 .queueopen{margin-top:0;flex:0 0 auto}
 .views button{font:600 16px var(--mono);text-transform:uppercase}
 .overview{grid-template-columns:1.03fr 1.13fr 1fr;grid-template-rows:1fr 1fr 42px}
@@ -175,13 +181,30 @@ main.bannered .overview,main.bannered .hosts{gap:4px}
 .hosts article h2{margin-bottom:2px;font-size:15px}
 .picker{display:grid;gap:4px;overflow:auto;min-height:0}
 .picker button{min-height:36px;padding:2px 8px;text-align:left;font-size:13px}
-.scrapes{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
-.scrapes .table{grid-template-rows:27px;grid-auto-rows:minmax(38px,auto)}
-.scrapes .table>*{padding:1px 6px;font-size:13px}
-.scrapes small,.scrapes b{font-size:12px}
+.scrapes{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;height:100%;min-height:0}
+.scrapes .table{grid-template-rows:22px;grid-auto-rows:minmax(28px,auto);height:100%}
+.scrapes .table>*{padding:1px 6px;font-size:12px}
+.scrapes small,.scrapes b{font-size:11px}
+.storeover{height:100%;display:grid;grid-template-rows:26px minmax(0,1fr) 16px;gap:2px;min-height:0}
+.storehosts{display:flex;gap:4px;overflow:auto;min-height:0}
+.storehosts button{min-height:24px;padding:1px 7px;text-align:left;font-size:12px;white-space:nowrap}
+.storehosts small{font-size:10px;display:block;white-space:nowrap}
+.storetable{display:grid;grid-template-columns:72px minmax(84px,1.2fr) 100px 70px 78px 70px 46px 68px 72px 36px 68px 74px 70px;align-items:stretch;border:1px solid var(--edge);background:#0e1a1c;overflow:auto;min-height:0}
+.storetable>*{display:flex;align-items:center;padding:0 4px;min-width:0;border-bottom:1px solid var(--edge-soft);font-size:11px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-height:12px}
+.storetable>small{background:#223337;position:sticky;top:0;z-index:1;font:600 10px var(--mono);text-transform:uppercase;color:#bcdbd7;min-height:14px}
+.storetable button{min-height:12px;padding:0 3px;font-size:11px;justify-content:flex-start}
+.storeover .note{display:block;height:14px;line-height:14px;font-size:10px;margin:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+@media(min-height:501px){
+ .storeover{grid-template-rows:32px minmax(0,1fr) 28px;gap:4px}
+ .storehosts button{min-height:30px}
+ .storetable>*{min-height:22px;padding:1px 5px}
+ .storetable button{min-height:20px}
+ .storeover .note{font-size:11px}
+}
 .identity{line-height:17px;font-weight:600}
 .identity small{font-weight:400}
 .stores{height:100%;display:grid;grid-template-columns:.65fr 1.25fr 1.1fr;gap:9px;grid-template-rows:minmax(0,1fr)}
+.stores button{min-height:40px}
 .stores>*{overflow:auto;min-width:0;overflow-wrap:anywhere;scrollbar-color:#46605e #0a1315}
 .stores button{padding:8px 12px;width:100%;min-height:52px;text-align:left;margin-bottom:5px;font-size:16px}
 .stores small{font-size:13px;font-weight:500;white-space:normal}

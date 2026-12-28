@@ -210,6 +210,8 @@ it('drills from host storage into a pool dataset and member disk',async()=>{
  await act(async()=>div.querySelector('.menu')!.dispatchEvent(new MouseEvent('click',{bubbles:true})))
  await act(async()=>[...div.querySelectorAll('.views button')].find(b=>b.textContent==='Storage')!.click())
  expect(div.textContent).toContain('tank')
+ expect(div.textContent).toContain('Physical pool or volume capacity is not added')
+ await act(async()=>[...div.querySelectorAll('.storetable button')].find(b=>b.textContent==='tank')!.click())
  await act(async()=>[...div.querySelectorAll('.storelist button')].find(b=>b.textContent?.includes('tank/data'))!.click())
  expect(div.querySelector('article')?.textContent).toContain('tank/data')
  expect(div.querySelector('article')?.textContent).toContain('shared')
@@ -253,6 +255,27 @@ it('reports a failed QNAP disk as a storage fault',async()=>{
  expect(overall(rows)).toBe('Fault')
 })
 
+it('answers the operational questions on an incident detail view',async()=>{
+ Object.assign(globalThis,{IS_REACT_ACT_ENVIRONMENT:true})
+ const stamp=Date.now()/1000
+ const incident={id:'GH.CAP.VOLUME:volume:tela:tela',ruleId:'GH.CAP.VOLUME',resourceId:'volume:tela:tela',title:'tela capacity pressure',severity:'P2',confidence:'Confirmed',state:'Active',host:'tela',queue:'Act now',classification:'CAPACITY RISK',what:'tela capacity pressure',where:'tela',whyMatters:'The volume can exhaust free space.',howKnown:'Used 91.3%',whatToDo:'Inspect consumers',howToVerify:'Utilization falls',authorizationRequired:true,diagnosticCommands:['Review Tela volume utilization'],evidence:['Used 91.3%'],actions:['Inspect consumers'],firstObserved:stamp-3600,lastObserved:stamp}
+ vi.stubGlobal('fetch',async()=>({ok:true,json:async()=>({targets:[{host:'tela',job:'qnap',state:'up',stamp,interval:120}],at:stamp,errors:[],roles:{nas:'tela'},stats:{},alerts:[],power:[],operations:{assessment:'Action required',counts:{total:1,actNow:1},queue:[incident],incidents:[incident],events:[],engine:{state:'ok'}}})}))
+ const div=document.createElement('div'),root=createRoot(div)
+ await act(async()=>root.render(<Console/>))
+ await act(async()=>div.querySelector('.menu')!.dispatchEvent(new MouseEvent('click',{bubbles:true})))
+ await act(async()=>[...div.querySelectorAll('.views button')].find(b=>b.textContent==='Actions')!.click())
+ await act(async()=>div.querySelector('.oplist button')!.dispatchEvent(new MouseEvent('click',{bubbles:true})))
+ expect(div.textContent).toContain('What happened')
+ expect(div.textContent).toContain('Where')
+ expect(div.textContent).toContain('Why it matters')
+ expect(div.textContent).toContain('How we know')
+ expect(div.textContent).toContain('What to do')
+ expect(div.textContent).toContain('How to verify')
+ expect(div.textContent).toContain('CAPACITY RISK')
+ expect(div.textContent).toContain('does not execute')
+ await act(async()=>root.unmount())
+})
+
 it('keeps QNAP low-space capacity visible while reporting Warning health',async()=>{
  const {inventory,overall}=await import('./Storage')
  const target={host:'archive',job:'qnap',stamp:2000,state:'up',seconds:.02,samples:15}
@@ -267,6 +290,7 @@ it('keeps QNAP low-space capacity visible while reporting Warning health',async(
  expect(row.percent).toBeCloseTo(91.3,1)
  expect(row.details).toContainEqual(['Total','113.86 TiB'])
  expect(row.details).toContainEqual(['Free','9.93 TiB'])
+ expect(row.details).toContainEqual(['Used','103.93 TiB'])
  expect(overall([row])).toBe('Check')
 })
 
@@ -296,8 +320,9 @@ it('drills into a QNAP appliance volume and keeps system filesystems behind a co
  await act(async()=>div.querySelector('.menu')!.dispatchEvent(new MouseEvent('click',{bubbles:true})))
  await act(async()=>[...div.querySelectorAll('.views button')].find(b=>b.textContent==='Storage')!.click())
  expect(div.textContent).toContain('DataVol')
- expect(div.textContent).toContain('System filesystems')
  expect(div.textContent).not.toContain('/mnt/ext')
+ await act(async()=>[...div.querySelectorAll('.storetable button')].find(b=>b.textContent==='DataVol')!.click())
+ expect(div.textContent).toContain('System filesystems')
  await act(async()=>[...div.querySelectorAll('.storelist button')].find(b=>b.textContent?.includes('System filesystems'))!.click())
  expect(div.textContent).toContain('/mnt/ext')
  await act(async()=>[...div.querySelectorAll('.storelist button')].find(b=>b.textContent?.includes('DataVol'))!.click())

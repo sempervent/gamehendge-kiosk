@@ -51,7 +51,7 @@ BUTTER publishes `butter.observation.v1`. The kiosk consumes `gamehendge.invento
 | `observation_freshness` | Freshness evaluation |
 | `authorization_outcome` | Reject unauthorized observations |
 
-Malformed, incompatible, unverified, stale or unauthorized receipts are rejected. The kiosk does not execute BUTTER, does not receive SSH credentials, and does not treat receipts as a replacement for Prometheus telemetry. Live receipt ingestion remains disabled until the transfer mechanism and trust model are explicitly approved.
+Malformed, incompatible, unverified, stale, unauthorized or replayed receipts are rejected. The kiosk does not execute BUTTER, does not receive SSH credentials, and does not treat receipts as a replacement for Prometheus telemetry. Live receipt ingestion remains disabled until the transfer mechanism and trust model are explicitly approved. The adapter is fixture-only until that approval exists.
 
 ## Related interfaces
 
