@@ -21,7 +21,7 @@ jobs:
           python -m pytest -q
       - name: Frontend tests and production build
         run: |
-          npm install
+          npm ci
           npm test
           npm run build
       - name: Contract and fixture checks
