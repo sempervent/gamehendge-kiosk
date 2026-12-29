@@ -32,6 +32,7 @@ export type Operations={
  backupInventory?:{covered?:number;required?:number;note?:string};
  inventory?:{fixture?:boolean;note?:string;conflicts?:{resourceId?:string;note?:string}[];receipts?:{hostId?:string;verificationStatus?:string;observedAvailability?:string}[];staleReceipts?:{hostId?:string;freshness?:string}[]};
  independent?:{synthetic?:boolean;prometheus?:{state?:string;ageSeconds?:number};gatus?:{state?:string;freshness?:string;ageSeconds?:number};butter?:{freshness?:string;currentReceipts?:number;staleReceipts?:number;verifiedHostIds?:string[];ageSeconds?:number};reachability?:{bertha?:string;prometheusReady?:string;homeAssistantHttp?:string;piholeDns?:string};applicationReadiness?:{console?:string};applicationCorrectness?:string;conflictCount?:number;remainingSources?:string[];unverified?:string[];note?:string};
+ compute?:import('./Compute').Compute;
  degraded?:boolean;sourceFailure?:string|null;lastSuccessfulAt?:number;synthetic?:boolean;fixtureLabel?:string;scenario?:string
 }
 const age=(s:number)=>!Number.isFinite(s)||s<0?'—':s>=86400?Math.floor(s/86400)+'d':s>=3600?Math.floor(s/3600)+'h':s>=60?Math.floor(s/60)+'m':Math.floor(s)+'s'

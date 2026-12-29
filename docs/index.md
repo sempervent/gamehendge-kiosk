@@ -134,7 +134,7 @@ Dashboard timestamps use America/New_York. Clock offset, timezone inventory and 
 
 ## Release 0.8.0 candidate
 
-Independent Gatus receipts, verified BUTTER observations, and source-conflict intelligence are prepared on the integration branch. Production remains 0.7.1. See [release 0.8.0 candidate](release-0.8.0.md) and [Integratio operations](integratio-1228.md).
+Independent Gatus receipts, verified BUTTER observations, source-conflict intelligence, and capacity-weighted fleet CPU and memory gauges are prepared on the integration branch. Production remains 0.7.1. See [release 0.8.0 candidate](release-0.8.0.md), [compute aggregation](compute-aggregation.md), and [SUMMA operations](summa-1228.md).
 
 ## Release 0.7.1
 

@@ -48,7 +48,9 @@ BUTTER publishes `butter.observation.v1`. The kiosk consumes `gamehendge.invento
 | `unsupported_observations` | `unsupportedFields` |
 | `conflicting_evidence` | `conflictingObservations` |
 | `execution_host` | Provenance detail |
-| `observation_freshness` | Freshness evaluation |
+| `observation_freshness` | Producer stamp. The kiosk recomputes current versus stale from the observation timestamp and capability windows: identity/inventory 7200 s, health/time 1800 s. The 60 s producer window remains receipt verification, not the display current policy. |
+| `cpu_count` / `logical_cpu_count` | Installed logical CPU capacity. Not live utilization. |
+| `mem_total_kib` | Installed memory capacity. Not live demand. |
 | `authorization_outcome` | Reject unauthorized observations |
 
 Malformed, incompatible, unverified, stale, unauthorized or replayed receipts are rejected. The kiosk does not execute BUTTER, does not receive SSH credentials, and does not treat receipts as a replacement for Prometheus telemetry. Live receipt ingestion remains disabled until the transfer mechanism and trust model are explicitly approved. The adapter is fixture-only until that approval exists.

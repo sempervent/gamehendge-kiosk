@@ -3,12 +3,13 @@ import {Actions,IncidentDetail,Operations,type Operations as Ops} from './Operat
 import {useState,useEffect,useRef,Fragment} from 'react'
 import {createRoot} from 'react-dom/client'
 import {append,fleet,Panel,Signal,signals,type Sample} from './fleet'
+import {ComputeView,FleetGauge,type Compute} from './Compute'
 import {formatEasternClock} from './timefmt'
 import './style.css'
 
 export const pages=['Operations','Actions','Overview','Compute','Network','Storage','Services','IoT','Containers','AI','Power','Security','Resilience','Recovery','Alerts','Trends','Hosts','Scrapes']
 type Target={job:string;host:string;state:string;seconds:number;samples:number;stamp:number;interval:number;lastKnownState?:string}
-type Snapshot={stores?:Store[];zfsSource?:string;roles:Record<string,string>;targets:Target[];at:number;stats:Record<string,Record<string,number>>;errors:string[];alerts:string[][];power:[string,number][];operations?:Ops;degraded?:boolean;sourceFailure?:string|null;lastSuccessfulAt?:number;observationAge?:number;synthetic?:boolean;fixtureLabel?:string;sensors?:{host:string;label?:string;value:number;class?:string}[]}
+type Snapshot={stores?:Store[];zfsSource?:string;roles:Record<string,string>;targets:Target[];at:number;stats:Record<string,Record<string,number>>;errors:string[];alerts:string[][];power:[string,number][];operations?:Ops;compute?:Compute;degraded?:boolean;sourceFailure?:string|null;lastSuccessfulAt?:number;observationAge?:number;synthetic?:boolean;fixtureLabel?:string;sensors?:{host:string;label?:string;value:number;class?:string}[]}
 const num=(v:number,unit='',digits=0)=>Number.isFinite(v)?v.toFixed(digits)+unit:'—'
 const age=(s:number)=>!Number.isFinite(s)||s<0?'—':s>=86400?num(Math.floor(s/86400),'d ')+num(Math.floor(s/3600)%24,'h'):s>=3600?num(Math.floor(s/3600),'h ')+num(Math.floor(s/60)%60,'m'):s>=60?num(Math.floor(s/60),'m ')+num(Math.floor(s)%60,'s'):num(s,'s')
 const tone=(s:string)=>s==='up'?'good':['down','firing','failed','read only','not online'].includes(s)?'bad':'warn'
@@ -24,6 +25,7 @@ export function Console(){
  const [data,update]=useState<Snapshot>(),[offline,fail]=useState(false)
  const [menu,toggle]=useState(false),[selected,choose]=useState(''),[incident,inspect]=useState(''),[filter,setFilter]=useState('')
  const [history,record]=useState<Sample[]>([])
+ const [computeDetail,setComputeDetail]=useState(false)
  const start=useRef<number[]|null>(null)
  useEffect(()=>{
   let alive=true,timer:number
@@ -113,6 +115,7 @@ export function Console(){
  }
  const evidence=(at:number,goal:number)=>!Number.isFinite(at)?null:now<at?<b className="warn">Clock skew</b>:now-at>goal?<b className="warn">Overdue · {age(now-at)}</b>:age(now-at)
  const ops=d?.operations
+ const compute=ops?.compute||d?.compute
  const queueTotal=ops?.queueTotal??ops?.queue.length??issues.length
  const openIncident=(id:string)=>{inspect(id);toggle(false);select(1)}
  const openQueue=()=>{inspect('');toggle(false);select(1)}
@@ -126,25 +129,25 @@ export function Console(){
  switch(page){
  case 0:return <Operations data={ops} now={now} open={openIncident} openQueue={openQueue} compact={Boolean(d?.fixtureLabel||sourceDown||offline)}/>
  case 1:return incident?<IncidentDetail row={(ops?.incidents||ops?.queue||[]).find(row=>row.id===incident)} now={now} back={()=>inspect('')}/>:<Actions data={ops} now={now} filter={filter} setFilter={setFilter} open={openIncident}/>
- case 2:return <div className="overview">
- <Panel title="Fleet operating state" style="hero" open={()=>go(16)}>
+ case 2:return <div className="overview overview-summa">
+ <FleetGauge kind="cpu" compute={compute} open={()=>go(3)}/>
+ <FleetGauge kind="memory" compute={compute} open={()=>go(3)}/>
+ <Panel title="Fleet operating state" style="hero compact-hero" open={()=>go(16)}>
    <strong className={sourceDown||broken.length?'warn':'good'}>{sourceDown?'Unknown':(ops?.fleet?.counts?.observedOnline??hosts.filter(h=>state(h)==='up').length)}<span>/ {(ops?.fleet?.hosts||hosts).length}</span></strong>
    <span className="segments">{(ops?.fleet?.hosts||[]).map(h=><i key={h.host} className={h.observedAvailability==='online'&&h.monitoringState==='available'?'good':h.desiredState==='intentionally-offline'?'':'warn'} title={h.host+' · '+h.displayState}/>)}</span>
    <small>{sourceDown?`Monitoring unavailable · last ${age(now-(d?.lastSuccessfulAt||d?.at||now))} ago`:`Online ${ops?.fleet?.counts?.observedOnline??'—'} · Collector missing ${ops?.fleet?.counts?.collectorMissing??0} · Maint ${ops?.fleet?.counts?.plannedMaintenance??0}`}</small>
  </Panel>
- <Panel title="Host averages" open={()=>go(3)}><span className="pair">{signals.slice(0,2).map(k=><Signal key={k} name={k} current={current[k]} history={history}/>)}</span></Panel>
  <Panel title={'Storage · '+overall(stores)} open={()=>go(5)}>
    {[roles.storage,roles.nas].map(h=><span className="line" key={h}>{h}<b className={{Healthy:'good',Fault:'bad',Check:'warn',Limited:'','Capacity only':'','No reports':''}[summaryFor(h)]}>{summaryFor(h)}</b></span>)}
    <small>Agent uptime · {uptime}</small>
  </Panel>
- <Panel title="Network · host totals" open={()=>go(15)}><span className="pair">{signals.slice(2).map(k=><Signal key={k} name={k} current={current[k]} history={history}/>)}</span></Panel>
- <Panel title="Security coverage" open={()=>go(11)}>
-  <strong>{d?.errors.includes('security')?'Query failed':covered?covered+' / '+hosts.length*5:'No reports'}</strong>
-  <small>Host checks reporting</small>
+ <Panel title="Coverage · thermal" open={()=>go(3)}>
+  <strong>{compute?.cpu?.hostCoverage||'—'} CPU · {compute?.memory?.hostCoverage||'—'} RAM</strong>
+  <small>{compute?.cpu?.state||'UNKNOWN'} · {compute?.memory?.state||'UNKNOWN'} · {num((ops?.thermal?.hosts||[]).find(row=>row.host===roles.monitor)?.currentC??NaN,' °C',0)} · thr {num((ops?.thermal?.hosts||[]).find(row=>row.host===roles.monitor)?.throttleEvents1h??NaN,'',0)}</small>
  </Panel>
  {(ops?.queue||[]).length?<button className="finding" onClick={()=>openIncident(ops!.queue[0].id)}><b className={ops!.queue[0].severity==='P1'||ops!.queue[0].severity==='P2'?'bad':'warn'}>{(ops!.queueTotal??ops!.queue.length)} operational {(ops!.queueTotal??ops!.queue.length)===1?'finding':'findings'}</b><span>{ops!.queue[0].severity} · {ops!.queue[0].title}</span><span>Actions ↗</span></button>:<button className="finding" onClick={()=>go(14)}><b className={issues.length?'warn':''}>{issues.length} {issues.length===1?'finding':'findings'}</b><span>{issues.length?issues[0].join('  ·  '):'No active findings in reporting sources'}</span><span>Alerts ↗</span></button>}
  </div>
- case 3:return <>{context(['performance'])}{table(['Host','Scrape','CPU · 2m','Memory','Load · 1m','Uptime'],hosts.map(h=>[h,<Tag s={state(h)}/>,<Meter v={node(h).cpu}/>,<Meter v={node(h).ram}/>,num(node(h).load,'',2),age(node(h).boot)]))}</>
+ case 3:return <ComputeView compute={compute} detail={computeDetail} setDetail={setComputeDetail}/>
  case 4:return <>{context(['reliability'])}{table(['Host · filtered interfaces','Receive · Mb/s','Transmit · Mb/s','Scrape age'],hosts.map(h=>[h,num(node(h).rx,'',3),num(node(h).tx,'',3),age(now-(find(h)?.stamp??NaN))]))}</>
  case 5:return <Storage rows={stores} primary={roles.storage} nas={roles.nas} uptime={uptime} secondary={roles.secondary}/>
  case 6:return <div className="services">{targets.map(t=><section key={t.job+t.host}><strong>{t.host}<Tag s={t.state}/></strong><small>{t.job} · {age(now-t.stamp)}</small></section>)}</div>

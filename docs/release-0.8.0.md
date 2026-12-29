@@ -10,6 +10,9 @@ This is a candidate. It is not accepted for production. Production remains 0.7.1
 - Explicit source-conflict and stale-receipt handling
 - Backup inventory distinctions for existence, completion, integrity, restore, recovery objective, and independent destination
 - Heimdall pilot procedure that refuses an unmounted destination SSD
+- Capacity-weighted fleet CPU and memory gauges on Overview
+- Dedicated Compute view with coverage, headroom, and host contribution
+- Explicit `PARTIAL` and `UNKNOWN` states when telemetry is incomplete
 
 ## Acceptance requirements
 
@@ -17,7 +20,7 @@ Release acceptance requires live integration evidence:
 
 - Production 0.7.1 remains isolated from live Gatus and BUTTER ingestion
 - Independent Gatus observations remain fresh in preview
-- Verified BUTTER receipts are accepted only after provenance, schema, authorization, identity, and freshness checks
+- Verified BUTTER receipts are accepted only after provenance, schema, authorization, identity, and capability-specific freshness checks
 - Conflicting evidence is shown rather than silently resolved
 - Remaining monitoring evidence stays useful when Prometheus is unavailable
 

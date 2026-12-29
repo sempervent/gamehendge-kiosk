@@ -20,6 +20,26 @@ REQUIRED = (
     "verificationStatus",
     "provenance",
 )
+RECEIPT_VERIFICATION_WINDOW_S = 60.0
+CAPABILITY_CURRENT_AGE_S = {
+    "host.health": 1800.0,
+    "time.status": 1800.0,
+    "host.inventory": 7200.0,
+    "system.identity": 7200.0,
+}
+CAPABILITY_LAST_SUCCESSFUL_USEFUL_S = {
+    "host.health": 3600.0,
+    "time.status": 3600.0,
+    "host.inventory": 86400.0,
+    "system.identity": 86400.0,
+}
+FRESHNESS_NOTE = (
+    "Current uses the capability observation window measured from the observation "
+    "timestamp. The 60-second producer window remains the live remote receipt "
+    "verification limit and is not the kiosk current/stale display policy. "
+    "Last-successful identity evidence stays labeled stale after its current window "
+    "and is not treated as live CPU or memory demand."
+)
 BUTTER_REQUIRED = (
     "schema_version",
     "capability_id",
@@ -77,6 +97,20 @@ def _host_id(identity, observed_host):
     return str(observed_host or "")
 
 
+def capability_current_age(capability):
+    return CAPABILITY_CURRENT_AGE_S.get(capability, RECEIPT_VERIFICATION_WINDOW_S)
+
+
+def _positive(value):
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    if number != number or number <= 0:
+        return None
+    return number
+
+
 def adapt_butter(raw, now=None):
     if not isinstance(raw, dict):
         return None, ["receipt is not an object"]
@@ -93,17 +127,18 @@ def adapt_butter(raw, now=None):
         reasons.append("unauthorized")
     if observed_at is None:
         reasons.append("invalid timestamp")
-    max_age = freshness.get("max_age_s")
+    capability = raw.get("capability_id")
+    current_age = capability_current_age(capability)
     age = freshness.get("age_s")
-    if now is not None and observed_at is not None and max_age is not None:
+    if now is not None and observed_at is not None:
         try:
-            if now - observed_at > float(max_age):
+            if now - observed_at > current_age:
                 reasons.append("stale")
         except (TypeError, ValueError):
             reasons.append("invalid freshness")
-    elif age is not None and max_age is not None:
+    elif age is not None:
         try:
-            if float(age) > float(max_age):
+            if float(age) > current_age:
                 reasons.append("stale")
         except (TypeError, ValueError):
             reasons.append("invalid freshness")
@@ -146,6 +181,24 @@ def adapt_butter(raw, now=None):
     payload = raw.get("payload") if isinstance(raw.get("payload"), dict) else {}
     if payload.get("architecture"):
         receipt["architecture"] = payload.get("architecture")
+    logical = _positive(payload.get("logical_cpu_count"))
+    if logical is None:
+        logical = _positive(payload.get("cpu_count"))
+    if logical is not None:
+        receipt["cpuCount"] = logical
+        receipt["logicalCpus"] = logical
+    physical = _positive(payload.get("physical_core_count"))
+    if physical is not None:
+        receipt["physicalCores"] = physical
+    memory_kib = _positive(payload.get("mem_total_kib"))
+    if memory_kib is not None:
+        receipt["memTotalKib"] = memory_kib
+        receipt["memTotalBytes"] = memory_kib * 1024.0
+    receipt["capabilityCurrentAgeS"] = current_age
+    receipt["receiptVerificationWindowS"] = RECEIPT_VERIFICATION_WINDOW_S
+    receipt["producerMaxAgeS"] = freshness.get("max_age_s")
+    receipt["lastSuccessfulUsefulS"] = CAPABILITY_LAST_SUCCESSFUL_USEFUL_S.get(capability, 3600.0)
+    receipt["freshnessSemantics"] = FRESHNESS_NOTE
     if raw.get("capability_id") == "host.health" and raw.get("verification_status") == "passed":
         receipt["observedAvailability"] = "online"
         receipt["note"] = (
@@ -170,6 +223,8 @@ def receipt_to_observation(raw, *, identity=None, execution_host=None, now=None)
     payload = execution.get("payload") if isinstance(execution.get("payload"), dict) else {}
     context = raw.get("context") if isinstance(raw.get("context"), dict) else {}
     observed_host = request.get("target") or context.get("target") or payload.get("target")
+    if observed_host in (None, "", "local"):
+        observed_host = payload.get("hostname") or observed_host
     host_identity = identity or {
         "hostname": payload.get("hostname") or observed_host,
         "machine_id": payload.get("machine_id"),
@@ -189,6 +244,7 @@ def receipt_to_observation(raw, *, identity=None, execution_host=None, now=None)
     completed = raw.get("completed_at") or payload.get("collected_at")
     observed_at = _unix(completed)
     age_s = None if now is None or observed_at is None else max(0.0, now - observed_at)
+    capability = request.get("capability_name") or context.get("capability_name")
     source_task = payload.get("source_task_id") or raw.get("task_id")
     provenance_mode = (
         "verified-remote-receipt" if payload.get("source_receipt_state") else "verified-local-receipt"
@@ -196,7 +252,7 @@ def receipt_to_observation(raw, *, identity=None, execution_host=None, now=None)
     observation = {
         "schema_version": BUTTER_SCHEMA,
         "receipt_schema": BUTTER_RECEIPT_SCHEMA,
-        "capability_id": request.get("capability_name") or context.get("capability_name"),
+        "capability_id": capability,
         "capability_version": request.get("capability_version") or context.get("capability_version"),
         "stable_host_identity": host_identity,
         "execution_host": execution_host
@@ -214,7 +270,12 @@ def receipt_to_observation(raw, *, identity=None, execution_host=None, now=None)
         },
         "unsupported_observations": unsupported,
         "conflicting_evidence": conflicts,
-        "observation_freshness": {"age_s": age_s, "max_age_s": 60},
+        "observation_freshness": {
+            "age_s": age_s,
+            "max_age_s": capability_current_age(capability),
+            "receipt_verification_max_age_s": RECEIPT_VERIFICATION_WINDOW_S,
+            "source": "observation-timestamp-and-capability-policy",
+        },
         "authorization_outcome": {
             "allowed": authorization.get("allowed") is True,
             "reason": authorization.get("reason"),
@@ -232,11 +293,11 @@ def _execution_host(identity):
     return text or None
 
 
-def validate_receipt(raw):
+def validate_receipt(raw, now=None):
     if not isinstance(raw, dict):
         return None, ["receipt is not an object"]
     if raw.get("schema_version") == BUTTER_SCHEMA:
-        return adapt_butter(raw)
+        return adapt_butter(raw, now=now)
     missing = [field for field in REQUIRED if not raw.get(field)]
     unsupported = [
         key
@@ -410,7 +471,7 @@ def _assemble(rows, fixture, now=None):
     conflicts = []
     for item in rows or []:
         if isinstance(item, dict) and item.get("schema_name") == BUTTER_RECEIPT_SCHEMA:
-            item, mapped = receipt_to_observation(item)
+            item, mapped = receipt_to_observation(item, now=now)
             if item is None:
                 unsupported.append({"reason": "rejected receipt", "missing": mapped})
                 continue
@@ -421,7 +482,7 @@ def _assemble(rows, fixture, now=None):
             if observed_at is not None:
                 freshness["age_s"] = max(0.0, now - observed_at)
                 item["observation_freshness"] = freshness
-        receipt, missing = validate_receipt(item)
+        receipt, missing = validate_receipt(item, now=now)
         if receipt is None:
             unsupported.append({"reason": "rejected receipt", "missing": missing})
             continue

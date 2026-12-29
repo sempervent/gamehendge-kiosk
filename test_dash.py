@@ -363,13 +363,75 @@ def test_butter_observation_adapter_rejects_unverified_unauthorized_and_stale():
     unauthorized = ops_inventory.load_payload(
         _butter_observation(authorization_outcome={"allowed": False, "reason": "denied"})
     )
-    stale = ops_inventory.load_payload(
+    still_current = ops_inventory.load_payload(
         _butter_observation(observation_freshness={"age_s": 120, "max_age_s": 60})
     )
+    stale = ops_inventory.load_payload(
+        _butter_observation(observation_freshness={"age_s": 8000, "max_age_s": 60})
+    )
+    health_current = ops_inventory.load_payload(
+        _butter_observation(
+            capability_id="host.health",
+            observation_freshness={"age_s": 120, "max_age_s": 60},
+        )
+    )
+    health_stale = ops_inventory.load_payload(
+        _butter_observation(
+            capability_id="host.health",
+            observation_freshness={"age_s": 2000, "max_age_s": 60},
+        )
+    )
     malformed = ops_inventory.load_payload({"schema_version": "butter.observation.v0"})
-    for loaded in (unverified, unauthorized, stale, malformed):
+    assert still_current["receipts"]
+    assert still_current["receipts"][0]["freshness"] == "current"
+    assert still_current["receipts"][0]["capabilityCurrentAgeS"] == 7200.0
+    assert health_current["receipts"]
+    assert health_current["receipts"][0]["freshness"] == "current"
+    for loaded in (unverified, unauthorized, stale, health_stale, malformed):
         assert loaded["receipts"] == []
         assert loaded["unsupported"]
+    assert stale["staleReceipts"]
+    assert health_stale["staleReceipts"]
+
+
+def test_system_identity_maps_installed_capacity_and_local_hostname():
+    raw = {
+        "schema_name": "butter.receipt.v1",
+        "task_id": "identity-local",
+        "completed_at": "2026-12-29T00:29:17Z",
+        "request": {
+            "capability_name": "system.identity",
+            "capability_version": "1.0.0",
+            "target": "local",
+        },
+        "context": {"requesting_identity": "local:sempervent:uid=1000@olesteamy", "target": "local"},
+        "authorization": {"allowed": True, "reason": "authorized R0 local observation"},
+        "verification": {"passed": True},
+        "execution": {
+            "payload": {
+                "hostname": "olesteamy",
+                "machine_id": "188120187515478f9565ee146f265435",
+                "architecture": "x86_64",
+                "cpu_count": 4,
+                "logical_cpu_count": 4,
+                "mem_total_kib": 16215756,
+                "collected_at": "2026-12-29T00:29:17Z",
+            }
+        },
+    }
+    loaded = ops_inventory.load_payload(
+        raw,
+        now=ops_inventory._unix("2026-12-29T00:40:00Z"),
+    )
+    assert len(loaded["receipts"]) == 1
+    receipt = loaded["receipts"][0]
+    assert receipt["observedHost"] == "olesteamy"
+    assert receipt["cpuCount"] == 4
+    assert receipt["architecture"] == "x86_64"
+    assert receipt["memTotalKib"] == 16215756
+    assert receipt["memTotalBytes"] == 16215756 * 1024
+    assert receipt["capabilityCurrentAgeS"] == 7200.0
+    assert "60-second producer window" in receipt["freshnessSemantics"]
 
 
 def test_gatus_proposed_fixture_is_not_commissioned():
@@ -735,9 +797,14 @@ def test_verified_butter_receipt_maps_and_preserves_conflict():
     assert receipt["conflictingObservations"]
     compared = ops_inventory.compare_prometheus(loaded, {"targets": []})
     assert compared["conflicts"]
-    stale = ops_inventory.load_payload(
+    still_current = ops_inventory.load_payload(
         {"schema": "butter.receipt.v1", "receipts": [raw]},
         now=ops_inventory._unix("2026-12-28T23:50:00Z"),
+    )
+    assert len(still_current["receipts"]) == 1
+    stale = ops_inventory.load_payload(
+        {"schema": "butter.receipt.v1", "receipts": [raw]},
+        now=ops_inventory._unix("2026-12-29T00:15:00Z"),
     )
     assert stale["receipts"] == []
     assert stale["staleReceipts"]

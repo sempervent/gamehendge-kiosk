@@ -8,7 +8,7 @@ def run_check(tmp_path, monkeypatch, content, hosts):
     base = Path(__file__).resolve().parent
     code = (base/'manage.sh').read_text().split("<<'PYCONFIG'\n")[1].split('\nPYCONFIG')[0]
     monkeypatch.chdir(tmp_path)
-    for f in ['local.py','telemetry.py','stores.py','qnap.py','server.py','ops.py','ops_eval.py','ops_policy.py','ops_resources.py','ops_rules.py','ops_incidents.py','ops_forecast.py','ops_runbooks.py','ops_time.py','ops_maint.py','ops_fleet.py','ops_gatus.py','ops_inventory.py','ops_backup.py','ops_fixture.py','ops_maint_record.py','ops_brief.py','ops_migration.py','ops_handoff.py','ops_observe.py','dist']:
+    for f in ['local.py','telemetry.py','stores.py','qnap.py','server.py','ops.py','ops_eval.py','ops_policy.py','ops_resources.py','ops_rules.py','ops_incidents.py','ops_forecast.py','ops_runbooks.py','ops_time.py','ops_maint.py','ops_fleet.py','ops_gatus.py','ops_inventory.py','ops_backup.py','ops_fixture.py','ops_maint_record.py','ops_brief.py','ops_migration.py','ops_handoff.py','ops_observe.py','ops_compute.py','dist']:
         (tmp_path/f).symlink_to(base/f)
     (tmp_path/'.env').write_text(content)
     def response(req,timeout):

@@ -12,6 +12,8 @@ nav:
   - BUTTER adapter review: butter-adapter-review.md
   - Release 0.7.1: release-0.7.1.md
   - Release 0.8.0 candidate: release-0.8.0.md
+  - Compute aggregation: compute-aggregation.md
+  - SUMMA operations: summa-1228.md
   - Gatus handoff: gatus-handoff.md
   - Integratio operations: integratio-1228.md
   - Vigilia operations: vigilia-1228.md

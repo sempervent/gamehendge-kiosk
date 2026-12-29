@@ -8,6 +8,7 @@ from urllib.request import Request, urlopen
 
 import ops_backup
 import ops_brief
+import ops_compute
 import ops_eval
 import ops_fleet
 import ops_forecast
@@ -536,7 +537,7 @@ def evaluate(snapshot, persist=True, db=None):
             else ops_gatus.load()
         )
         inventory = (
-            ops_inventory.load_payload(snapshot["inventoryReceipts"])
+            ops_inventory.load_payload(snapshot["inventoryReceipts"], now=snapshot.get("at"))
             if snapshot.get("inventoryReceipts")
             else ops_inventory.load()
         )
@@ -570,6 +571,14 @@ def evaluate(snapshot, persist=True, db=None):
             gatus, desired_bertha=desired_bertha, now=snapshot.get("at")
         )
         result["inventory"] = ops_inventory.compare_prometheus(inventory, snapshot)
+        result["compute"] = ops_compute.aggregate(
+            snapshot,
+            policy,
+            fleet,
+            inventory=result["inventory"],
+            thermal=thermal,
+            now=snapshot.get("at"),
+        )
         result["independent"] = ops_observe.summarize(
             snapshot, result["gatus"], result["inventory"], now=snapshot.get("at")
         )
