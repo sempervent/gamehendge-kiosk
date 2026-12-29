@@ -17,6 +17,12 @@ STATUS_ROW = re.compile(
     r"^\t+(.+?)\s+(ONLINE|DEGRADED|FAULTED|OFFLINE|UNAVAIL|REMOVED|AVAIL|INUSE)\s+"
     r"([0-9]+|-)\s+([0-9]+|-)\s+([0-9]+|-)\s*$"
 )
+SCAN_DONE = re.compile(
+    r"^scan:\s+(scrub|resilver)\s+repaired\s+(\S+)\s+in\s+(.+?)\s+with\s+(\d+)\s+errors\s+on\s+(.+)$",
+    re.I,
+)
+SCAN_NONE = re.compile(r"^scan:\s+none requested\s*$", re.I)
+SCAN_ACTIVE = re.compile(r"^scan:\s+(scrub|resilver)\s+in progress\b", re.I)
 
 
 def read(*args):
@@ -55,7 +61,14 @@ def parse_status(lines):
         stripped = line.strip()
         if stripped.startswith("pool:"):
             pool = stripped.split(":", 1)[1].strip()
-            pools[pool] = {"state": "", "topology": [], "members": []}
+            pools[pool] = {
+                "state": "",
+                "status": "",
+                "errors": "",
+                "scan": {},
+                "topology": [],
+                "members": [],
+            }
             in_config = False
             continue
         if pool is None:
@@ -63,11 +76,18 @@ def parse_status(lines):
         if stripped.startswith("state:"):
             pools[pool]["state"] = stripped.split(":", 1)[1].strip()
             continue
-        if stripped == "config:":
-            in_config = True
+        if stripped.startswith("status:"):
+            pools[pool]["status"] = stripped.split(":", 1)[1].strip()
+            continue
+        if stripped.startswith("scan:"):
+            pools[pool]["scan"] = parse_scan(stripped)
             continue
         if stripped.startswith("errors:"):
+            pools[pool]["errors"] = stripped.split(":", 1)[1].strip()
             in_config = False
+            continue
+        if stripped == "config:":
+            in_config = True
             continue
         if not in_config:
             continue
@@ -95,6 +115,28 @@ def parse_status(lines):
             }
         )
     return pools
+
+
+def parse_scan(line):
+    text = (line or "").strip()
+    if SCAN_NONE.match(text):
+        return {"state": "none-requested", "kind": None}
+    active = SCAN_ACTIVE.match(text)
+    if active:
+        return {"state": "in-progress", "kind": active.group(1).lower(), "raw": text}
+    done = SCAN_DONE.match(text)
+    if not done:
+        return {"state": "unparsed", "raw": text}
+    kind, repaired, duration, errors, finished = done.groups()
+    return {
+        "state": "completed",
+        "kind": kind.lower(),
+        "repaired": repaired,
+        "duration": duration.strip(),
+        "errors": int(errors),
+        "finishedLocal": finished.strip(),
+        "timezone": "unspecified",
+    }
 
 
 def status_lines():
@@ -173,6 +215,24 @@ def collect():
         lines.append(
             metric("gamehendge_kiosk_pool_member_count", labels, len(members))
         )
+        scan = info.get("scan") or {}
+        if scan.get("state"):
+            lines.append(
+                metric(
+                    "gamehendge_kiosk_pool_scan_state",
+                    labels + ',state="' + label(str(scan.get("state"))) + '"',
+                    1,
+                )
+            )
+        if scan.get("errors") is not None:
+            lines.append(
+                metric("gamehendge_kiosk_pool_scan_errors", labels, scan.get("errors"))
+            )
+        if info.get("errors"):
+            known_none = 1 if "no known data errors" in str(info.get("errors")).lower() else 0
+            lines.append(
+                metric("gamehendge_kiosk_pool_known_data_errors_none", labels, known_none)
+            )
         for member in members:
             disk = member["disk"]
             member_labels = labels + ',disk="' + label(disk) + '"'

@@ -19,6 +19,24 @@ The 60-second producer window remains the live remote receipt verification limit
 
 Gatus remains independent of Bertha Prometheus, loopback-bound on Wolfe, and current for 300 seconds. Preview refreshes of Gatus statuses are operator-mediated unless a permanent authenticated handoff is commissioned. Unsigned JSON is not trusted as production provenance.
 
+## BUTTER envelope contract
+
+BUTTER canonical main is `f9bcac8d49d809cad63464541171453d06d6b017`. The authenticated envelope contract is `butter.envelope.v1`.
+
+Server-side credential revocation passed. The dedicated observation credential was removed and fresh restricted SSH authentication was rejected. BUTTER-1228D-CLOSEOUT later recorded operator restoration and successful post-restoration inventory, health, and time observations.
+
+Authenticated envelopes and collector-verified provenance must replace the earlier unsigned observation assertion model before unattended production acceptance. The kiosk still accepts unsigned `verification_status=passed` documents. Isolated preview therefore depends on collector verification before publication. The kiosk does not hold the preview HMAC key. Production ingestion remains disabled.
+
+## Supplemental operator evidence
+
+- Bertha physical cooling maintenance is operator-confirmed. Thermal remediation effectiveness is not established. See [Bertha thermal](bertha-thermal-1228.md).
+- McGrupp pool `icculus` is ONLINE with historical device-error warning `ZFS-8000-9P`. See [McGrupp storage](mcgrupp-1228.md).
+- Tela firmware, WARNING cause, and RAID health remain unconfirmed. See [Tela inspection](tela-1228.md).
+
+## Compute
+
+Overview FLEET CPU and FLEET MEMORY gauges remain capacity-weighted and coverage-aware. Missing host utilization is not filled with zero. Compute shows distribution, coverage, headroom, and per-host thermal, CPU, storage, and memory constraints. Aggregate headroom does not clear an individual host constraint.
+
 ## Release
 
 Do not merge or deploy 0.8.0 until release acceptance conditions are met. See [release 0.8.0 candidate](release-0.8.0.md) and [compute aggregation](compute-aggregation.md).

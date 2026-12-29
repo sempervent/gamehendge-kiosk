@@ -13,11 +13,13 @@ export type ComputeMemory={
 export type ComputeHost={
  host:string;cpuUtilizationPct?:number|null;busyEquivalents?:number|null;logicalCpus?:number|null;cpuContributionPct?:number|null;
  cpuHeadroom?:number|null;memoryUtilizationPct?:number|null;usedBytes?:number|null;totalBytes?:number|null;availableBytes?:number|null;
- memoryContributionPct?:number|null;exclusionReason?:string|null
+ memoryContributionPct?:number|null;exclusionReason?:string|null;thermalC?:number|null;throttleEvents1h?:number|null
 }
+export type ComputeConstraint={host:string;items:{kind:string;detail:string}[]}
 export type Compute={
  schema?:string;calculatedAt?:number;observationWindow?:string;source?:string;cpu?:ComputeCpu;memory?:ComputeMemory;
  distribution?:ComputeHost[];excluded?:{host:string;reason:string;note?:string}[];findings?:{id:string;severity:string;title:string;detail?:string}[];
+ constraints?:ComputeConstraint[];
  recommendations?:{id:string;action:string;note?:string;execute?:boolean}[];participatingHosts?:string[];
  inventoryConflicts?:unknown[];unsupported?:{host?:string;reason?:string}[];history?:{available?:boolean;note?:string};
  accelerators?:{note?:string;piAiHailo?:string};partial?:boolean;unknown?:boolean;cpuDefinition?:string;memoryDefinition?:string
@@ -96,6 +98,7 @@ export function ComputeView({compute,detail,setDetail}:{compute?:Compute;detail:
     </span>)}
    </div>
    <div className="legend">{(compute.findings||[]).map(f=>f.title).join(' · ')}</div>
+   <div className="legend">{(compute.constraints||[]).map(row=>row.host+': '+(row.items||[]).map(item=>item.kind).join('/')).join(' · ')||'No per-host constraints reported'}</div>
    <div className="legend">{(compute.recommendations||[]).map(r=>r.action).join(' ')}</div>
    <div className="legend">Excluded {(compute.excluded||[]).map(r=>r.host+':'+r.reason).join(', ')||'none'} · Conflicts {(compute.inventoryConflicts||[]).length} · {compute.accelerators?.note}</div>
    <div className="legend">{compute.history?.available?'History available':'History not invented · '+(compute.history?.note||'range series absent')}</div>
@@ -120,6 +123,7 @@ export function ComputeView({compute,detail,setDetail}:{compute?:Compute;detail:
    <small>I/O wait {cpu.iowaitEquivalents==null?'unavailable':num(cpu.iowaitEquivalents,2)+' CPU'} · steal {cpu.stealEquivalents==null?'unavailable':num(cpu.stealEquivalents,2)}</small>
    <small>Swap {mem.swapUsedBytes==null?'unavailable':num(gib(mem.swapUsedBytes),1)+' / '+num(gib(mem.swapTotalBytes),1)+' GiB'}</small>
    <small>{(compute.findings||[])[0]?.title||'No compute findings'}</small>
+   <small>{(compute.constraints||[]).slice(0,2).map(row=>row.host+' '+(row.items||[]).map(item=>item.kind).join('/')).join(' · ')||'No per-host constraints reported'}</small>
    <small>Excluded {(compute.excluded||[]).length} · conflicts {(compute.inventoryConflicts||[]).length} · Hailo separate</small>
    <button className="quick" onClick={()=>setDetail(true)}>Detail</button>
   </section>

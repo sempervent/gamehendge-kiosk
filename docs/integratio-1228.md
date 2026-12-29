@@ -18,7 +18,7 @@ Backup existence, successful completion, integrity verification, demonstrated re
 
 Tela volume `tela` remains in vendor state `Warning...`. That warning is independent of the 91.3% used-capacity figure. RAID and disk tables are absent.
 
-McGrupp scrub metrics are absent. Restricted SSH cannot run `zpool` or `zfs`. Operator-mediated read-only verification:
+McGrupp scrub metrics remain absent from Prometheus. The operator later provided a historical scrub observation for pool `icculus`. That observation is not an automatically refreshed collector. Restricted SSH cannot run `zpool` or `zfs`. Operator-mediated read-only verification:
 
     zpool status -v icculus
     zpool list -v icculus

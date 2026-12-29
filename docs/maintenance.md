@@ -26,6 +26,8 @@ Times are stored as UTC unix seconds. The dashboard displays America/New_York.
 - abandoned
 - unknown
 
-Each record can carry the target, operator reason, expected and actual start and completion, affected dependencies, pre-maintenance observations, post-maintenance observations, and recovery verification status.
+Each record can carry the target, operator reason, expected and actual start and completion, affected dependencies, pre-maintenance observations, post-maintenance observations, recovery verification status, and an operator note.
+
+Physical work can be operator-confirmed while recovery verification remains open. Do not invent maintenance timestamps that the operator did not report. Service recovery is not thermal remediation.
 
 Synthetic preview records are labeled `SYNTHETIC` and are not actual completed maintenance.

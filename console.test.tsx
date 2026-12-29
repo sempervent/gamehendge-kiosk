@@ -151,7 +151,7 @@ it('reports QNAP vendor volume health and capacity without claiming RAID health'
  expect(row.status).toBe('READY')
  expect(row.percent).toBe(75)
  expect(row.note).toContain('RAID health')
- expect(overall([row])).toBe('Healthy')
+ expect(overall([row])).toBe('Online')
  const legacy=inventory([{...pool,fields:{totalText:'7.20 TB',freeText:'2.80 TB',state:'Ready'} as any}],[target],'node',2000,[]).find(r=>r.kind==='Volume')!
  expect(legacy.percent).toBeNull()
  expect(legacy.details).toContainEqual(['Total (reported)','7.20 TB'])
@@ -163,9 +163,12 @@ it('keeps historical checksum evidence from classifying an online pool as failed
  const pool={host:'node',job:node.job,name:'tank',extra:'',kind:'Pool',source:'kioskAt',at:1999,fields:{state:'ONLINE',size:1000,free:400,allocated:600}}
  const member={host:'node',job:node.job,name:'wwn-aaa',extra:'tank',kind:'Member',pool:'tank',source:'kioskAt',at:1999,fields:{state:'ONLINE',present:1,read:0,write:0,checksum:8,checksumRise:0}}
  const rows=inventory([pool,member],[node],'node',2000,[])
- expect(rows.find(r=>r.kind==='Pool')!.status).toBe('Healthy')
+ expect(rows.find(r=>r.kind==='Pool')!.status).toBe('ONLINE')
+ expect(rows.find(r=>r.kind==='Pool')!.note).toContain('not complete health')
  expect(rows.find(r=>r.kind==='Member')!.status).toBe('History')
- expect(overall(rows)).toBe('Healthy')
+ expect(overall(rows)).toBe('Check')
+ expect(overall(rows)).not.toBe('Healthy')
+ expect(overall(rows)).not.toBe('Fault')
  const rising=inventory([pool,{...member,fields:{...member.fields,checksumRise:2}}],[node],'node',2000,[])
  expect(rising.find(r=>r.kind==='Member')!.status).toBe('Inspect')
 })

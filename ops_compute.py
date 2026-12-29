@@ -488,10 +488,15 @@ def aggregate(snapshot, policy=None, fleet=None, inventory=None, thermal=None, n
                 "availableBytes": None if not memory else memory["availableBytes"],
                 "memoryContributionPct": _host_mem_share(row),
                 "exclusionReason": row.get("exclusionReason"),
+                "thermalC": row.get("thermalC"),
+                "throttleEvents1h": row.get("throttleEvents1h"),
             }
         )
 
     findings = _findings(cpu_eligible, mem_eligible, cpu_util, mem_util, thermal_hosts, cpu_iowait)
+    constraints = _host_constraints(hosts, thermal_hosts, snapshot, nas_host)
+    findings.extend(_constraint_findings(constraints))
+    findings.sort(key=lambda row: {"warn": 0, "unknown": 1, "info": 2, "ok": 3}.get(row.get("severity"), 4))
     recommendations = _placement(cpu_eligible, mem_eligible, thermal_hosts)
 
     return {
@@ -554,6 +559,7 @@ def aggregate(snapshot, policy=None, fleet=None, inventory=None, thermal=None, n
         if nas_host
         else [],
         "findings": findings,
+        "constraints": constraints,
         "recommendations": recommendations,
         "history": snapshot.get("computeHistory")
         or {"available": False, "note": "Capacity history is shown only when Prometheus range series exist."},
@@ -710,6 +716,122 @@ def _findings(cpu_eligible, mem_eligible, cpu_util, mem_util, thermal_hosts, cpu
             }
         )
     findings.sort(key=lambda row: {"warn": 0, "unknown": 1, "info": 2, "ok": 3}.get(row.get("severity"), 4))
+    return findings
+
+
+def _host_constraints(hosts, thermal_hosts, snapshot, nas_host):
+    stores = snapshot.get("stores") or []
+    constraints = []
+    for row in hosts:
+        host = row.get("host")
+        items = []
+        thermal = thermal_hosts.get(host) or {}
+        throttle = _num(thermal.get("throttleEvents1h"))
+        current = _num(thermal.get("currentC"))
+        if throttle and throttle > 0:
+            items.append(
+                {
+                    "kind": "thermal",
+                    "detail": f"{host} throttle events last hour {throttle:.0f}. Fleet CPU headroom does not clear this.",
+                }
+            )
+        if current is not None and current >= 80:
+            items.append(
+                {
+                    "kind": "thermal",
+                    "detail": f"{host} current package temperature {current:.0f} C.",
+                }
+            )
+        cpu = row.get("cpu") or {}
+        cpu_util = _num(cpu.get("utilizationPct"))
+        if cpu_util is not None and cpu_util >= 80:
+            items.append({"kind": "cpu", "detail": f"{host} CPU utilization {cpu_util:.0f}%."})
+        memory = row.get("memory") or {}
+        if (memory.get("pswpoutRate") or 0) > 1 or (memory.get("pgmajfaultRate") or 0) > 10:
+            items.append({"kind": "memory", "detail": f"{host} paging activity is present."})
+        swap_used = _num(memory.get("swapUsedBytes"))
+        swap_total = _num(memory.get("swapTotalBytes"))
+        if swap_used and swap_total and swap_total > 0 and swap_used / swap_total >= 0.5:
+            items.append(
+                {
+                    "kind": "memory",
+                    "detail": f"{host} swap occupancy is high. Swap is not physical RAM headroom.",
+                }
+            )
+        for store in stores:
+            if store.get("host") != host:
+                continue
+            fields = store.get("fields") or {}
+            kind = store.get("kind")
+            name = store.get("name")
+            state = str(fields.get("state") or "").upper()
+            size = _num(fields.get("size"))
+            free = _num(fields.get("free") if fields.get("free") is not None else fields.get("available"))
+            if kind == "Pool" and size and free is not None and size > 0 and (1.0 - free / size) >= 0.75:
+                items.append(
+                    {
+                        "kind": "storage",
+                        "detail": f"{host} pool {name} raw allocated capacity is elevated. Dataset usable capacity is separate.",
+                    }
+                )
+            if kind == "Member" and (_num(fields.get("checksum")) or 0) > 0:
+                items.append(
+                    {
+                        "kind": "storage",
+                        "detail": f"{host} member {name} has historical checksum errors. ONLINE is not complete health.",
+                    }
+                )
+            if kind == "Disk" and (_num(fields.get("crc")) or 0) > 0:
+                items.append(
+                    {
+                        "kind": "storage",
+                        "detail": f"{host} disk {name} has historical CRC errors. This is transport evidence, not proven media failure.",
+                    }
+                )
+            if kind == "Volume" and "WARN" in state:
+                items.append(
+                    {
+                        "kind": "storage",
+                        "detail": f"{host} volume {name} reports WARNING. The vendor cause is independent of capacity.",
+                    }
+                )
+            if kind == "Volume" and size and free is not None and size > 0 and free / size <= 0.13:
+                items.append(
+                    {
+                        "kind": "storage",
+                        "detail": f"{host} volume {name} usable capacity is constrained.",
+                    }
+                )
+        if host == nas_host and not any(item["kind"] == "storage" for item in items):
+            items.append(
+                {
+                    "kind": "coverage",
+                    "detail": f"{host} NAS CPU and memory semantics are unsupported for fleet gauges.",
+                }
+            )
+        if items:
+            constraints.append({"host": host, "items": items})
+    return constraints
+
+
+def _constraint_findings(constraints):
+    findings = []
+    storage_hosts = [
+        row["host"]
+        for row in constraints
+        if any(item.get("kind") == "storage" for item in row.get("items") or [])
+    ]
+    if storage_hosts:
+        findings.append(
+            {
+                "id": "compute.storage.hosts",
+                "severity": "warn",
+                "title": "Individual host storage constraints remain",
+                "detail": "Fleet CPU or memory headroom does not clear storage warnings on "
+                + ", ".join(storage_hosts)
+                + ".",
+            }
+        )
     return findings
 
 

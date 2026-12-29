@@ -51,8 +51,9 @@ export function inventory(items:Store[],targets:Target[],storage:string,now:numb
   else if(vendor&&['READY','NORMAL','GOOD','HEALTHY','ONLINE'].includes(state)){status=state;level=0;note=r.kind==='Volume'?'Reported volume status. RAID health is reported separately when the RAID table is present.':'Reported storage status.'}
   else if(state&&state!=='ONLINE'){status=state;level=2}
   else if(f.readonly===1){status='Read only'}
-  else if(historical){status='History';level=1;note='Historical error counters are present. Current pool or disk state is reported separately.'}
-  else if(f.online===1||state==='ONLINE'||f.smart===1){status='Healthy';level=0}
+  else if(historical){status='History';level=1;note='Historical error counters are present. Current pool or disk state is reported separately. ONLINE is not complete health.'}
+  else if(state==='ONLINE'||f.online===1){status='ONLINE';level=0;note='ONLINE is the operating state. It is not complete health, and it is not proof of current corruption or failure.'}
+  else if(f.smart===1){status='SMART passed';level=0;note='SMART passed is a current health check. Historical counters remain separate evidence.'}
   else if(valid&&r.kind==='Mount'&&f.ioError===0){status='Mounted';level=0}
   else if(zero){status='Capacity';level=0;note='Zero-sized measurement preserved from HOST-RESOURCES.'}
   else if(valid||legacy||Number.isFinite(num(f.available))||Number.isFinite(num(f.size))){status='Capacity';note=r.kind==='Dataset'?'Capacity only · dataset available space is shared and is not additive.':r.kind==='Filesystem'?'System filesystem capacity. This is not a user data volume.':'Capacity only · no array health signal.'}
@@ -78,13 +79,19 @@ export function inventory(items:Store[],targets:Target[],storage:string,now:numb
   const coverage=r.kind==='Source'||!Object.keys(f).length&&r.kind!=='Appliance'?'Missing':r.ambiguous?'Conflict':'Reporting'
   const history=historical||num(f.checksumRise)>0?'Present':'None reported'
   return {...r,id:JSON.stringify([r.host,r.job,r.kind,r.name,r.extra]),level,status,details,note,sourceName:source,age:Number.isFinite(elapsed)?age(elapsed):'',percent:valid&&show&&!zero?100*(1-free/size):zero?0:null,health,capacity,freshness,coverage,history}
+ }).map((row, _, all)=>{
+  if(row.kind!=='Pool'||row.status!=='ONLINE')return row
+  const memberNames=new Set(all.filter(item=>item.host===row.host&&item.kind==='Member'&&(item.pool===row.name||item.extra===row.name)).map(item=>item.name))
+  const related=all.filter(item=>item.host===row.host&&(item.pool===row.name||item.extra===row.name||memberNames.has(item.name))&&(item.status==='History'||item.history==='Present'))
+  if(!related.length)return row
+  return {...row,level:Math.max(row.level,1),note:'Pool is ONLINE with historical device-error evidence. ONLINE is not complete health, and historical counters are not current corruption or failure.'}
  }).sort((a,b)=>b.level-a.level||a.host.localeCompare(b.host)||a.name.localeCompare(b.name))
 }
 type Rows=ReturnType<typeof inventory>
 export function overall(rows:Rows){
  const primary=rows.filter(r=>r.kind!=='Filesystem'&&r.kind!=='Appliance')
  const scope=primary.length?primary:rows
- return scope.some(r=>r.level===3)?'Fault':scope.some(r=>r.level===2)?'Check':!scope.length?'No reports':scope.some(r=>r.kind==='Source'||r.status==='Partial')?'Limited':scope.some(r=>r.kind==='Volume'&&r.level===1)?'Capacity only':scope.some(r=>r.level===0||r.status==='History')?'Healthy':'Limited'
+ return scope.some(r=>r.level===3)?'Fault':scope.some(r=>r.level===2)?'Check':!scope.length?'No reports':scope.some(r=>r.kind==='Source'||r.status==='Partial')?'Limited':scope.some(r=>r.kind==='Volume'&&r.level===1)?'Capacity only':scope.some(r=>r.status==='History'||r.history==='Present'||r.level===1)?'Check':scope.some(r=>r.level===0)?'Online':'Limited'
 }
 const rank=(kind:string)=>['Appliance','Pool','RAID','Disk','Volume','Dataset','Member','Mount','Filesystem','Source'].indexOf(kind)
 const notableMount=(name:string)=>['/','/mnt/tela','/mnt/icculus','/srv/containers','/icculus','/srv/nfs/icculus','/games'].includes(name)

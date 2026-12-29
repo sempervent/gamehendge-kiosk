@@ -74,7 +74,7 @@ QNAP vendor history may still be in 1024-byte units. Trend direction remains usa
 
 ## Storage, monitoring and coverage
 
-- An online pool with a stable historical checksum or CRC counter is maintenance evidence, not an active disk failure.
+- An ONLINE pool with a stable historical checksum or CRC counter is operational maintenance evidence. ONLINE is not complete health, and stable historical counters are not an active disk failure.
 - An increasing checksum counter is a separate reliability finding.
 - CRC errors are treated as transport evidence.
 - A reachable exporter with a stale collector timestamp is a monitoring finding, not a hardware failure.

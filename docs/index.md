@@ -98,7 +98,7 @@ The SNMP storage helper automatically probes QNAP Storage Manager, extended and 
 
 ## Release 0.5.2
 
-Storage inventory now keeps pool, dataset, RAID member and SMART disk identities on the collector that produced them. The optional ZFS helper publishes topology, dataset used space and member error counters. A separate SMART helper publishes disk health without sharing the ZFS timestamp. Historical checksum or CRC counters are shown as history while an online pool remains operationally healthy. Stale last-known values stay visible and are not treated as current health. Dataset available space is labeled as shared and is not summed.
+Storage inventory now keeps pool, dataset, RAID member and SMART disk identities on the collector that produced them. The optional ZFS helper publishes topology, dataset used space and member error counters. A separate SMART helper publishes disk health without sharing the ZFS timestamp. Historical checksum or CRC counters are shown as history. An ONLINE pool with those counters is operational, not completely healthy, and not currently classified as failed. Stale last-known values stay visible and are not treated as current health. Dataset available space is labeled as shared and is not summed.
 
 ## Release 0.5.3
 

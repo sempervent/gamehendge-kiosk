@@ -11,8 +11,9 @@ This is a candidate. It is not accepted for production. Production remains 0.7.1
 - Backup inventory distinctions for existence, completion, integrity, restore, recovery objective, and independent destination
 - Heimdall pilot procedure that refuses an unmounted destination SSD
 - Capacity-weighted fleet CPU and memory gauges on Overview
-- Dedicated Compute view with coverage, headroom, and host contribution
+- Dedicated Compute view with coverage, headroom, host contribution, and per-host thermal, CPU, storage, and memory constraints
 - Explicit `PARTIAL` and `UNKNOWN` states when telemetry is incomplete
+- Storage summaries that keep ONLINE distinct from complete health when historical device-error evidence is present
 
 ## Acceptance requirements
 

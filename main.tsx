@@ -138,7 +138,7 @@ export function Console(){
    <small>{sourceDown?`Monitoring unavailable · last ${age(now-(d?.lastSuccessfulAt||d?.at||now))} ago`:`Online ${ops?.fleet?.counts?.observedOnline??'—'} · Collector missing ${ops?.fleet?.counts?.collectorMissing??0} · Maint ${ops?.fleet?.counts?.plannedMaintenance??0}`}</small>
  </Panel>
  <Panel title={'Storage · '+overall(stores)} open={()=>go(5)}>
-   {[roles.storage,roles.nas].map(h=><span className="line" key={h}>{h}<b className={{Healthy:'good',Fault:'bad',Check:'warn',Limited:'','Capacity only':'','No reports':''}[summaryFor(h)]}>{summaryFor(h)}</b></span>)}
+   {[roles.storage,roles.nas].map(h=><span className="line" key={h}>{h}<b className={{Healthy:'good',Online:'good',Fault:'bad',Check:'warn',Limited:'','Capacity only':'','No reports':''}[summaryFor(h)]}>{summaryFor(h)}</b></span>)}
    <small>Agent uptime · {uptime}</small>
  </Panel>
  <Panel title="Coverage · thermal" open={()=>go(3)}>

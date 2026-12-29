@@ -2826,6 +2826,8 @@ def _apply_maintenance(findings, policy, snapshot, now, enabled, add):
         if record.get("postObservations"):
             evidence.append("Post-maintenance observations are recorded.")
         evidence.append(f"Recovery verification {record.get('recoveryStatus') or 'unknown'}")
+        if record.get("note"):
+            evidence.append(str(record.get("note")))
         violating = state in ("planned", "active", "recovery-verification", "expired", "abandoned", "unknown")
         add(
             evaluation(

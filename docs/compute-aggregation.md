@@ -28,6 +28,8 @@ Eligible hosts must be participating, monitored, fresh, and free of duplicate ex
 
 If no eligible CPU observations exist, the gauge shows `UNKNOWN`, not `0%`.
 
+Fleet headroom does not clear an individual host thermal, CPU, storage, or memory constraint. Compute reports those host constraints separately from the capacity-weighted gauges.
+
 ## Memory definition
 
 ```

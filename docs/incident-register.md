@@ -1,5 +1,7 @@
 # Production incident register
 
+Supplemental 1228D evidence does not rewrite production history. Production remains 0.7.1. Preview now records Bertha physical maintenance as recovery-verification, keeps McGrupp historical ZFS/CRC evidence open, and keeps Tela WARNING and capacity findings open. ONLINE is not complete health. See [SUMMA operations](summa-1228.md), [McGrupp storage](mcgrupp-1228.md), and [Tela inspection](tela-1228.md).
+
 Observed from production 0.7.0 at 2026-12-28 18:28 America/New_York. Unique unresolved incidents: 22. Action partition: 2 act now, 2 investigate, 6 maintenance, 12 coverage. Severity overlay: P1 0, P2 2. State: 21 active, 1 recovering. Related disk incidents `GH.ZFS.ERROR.HIST` and `GH.SMART.CRC` remain in the register and are held out of the unique queue while `GH.DISK.MAINT` is the primary. Production incident history was not modified.
 
 ## DEGRADED PERFORMANCE

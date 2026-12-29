@@ -27,6 +27,7 @@ def _snap(hosts, extra_targets=None, **kwargs):
         "errors": kwargs.get("errors") or [],
         "sourceFailure": kwargs.get("sourceFailure"),
         "degraded": kwargs.get("degraded", False),
+        "stores": kwargs.get("stores") or [],
     }
     return data
 
@@ -368,6 +369,63 @@ def test_no_division_by_zero_or_nan_display():
     assert result["cpu"]["displayPct"] is None
     dumped = str(result)
     assert "nan" not in dumped.lower()
+
+
+def test_host_constraints_survive_fleet_headroom():
+    result = ops_compute.aggregate(
+        _snap(
+            {
+                "bertha": _cpu_host(4, 20, memTotal=32 * GIB, memAvailable=26 * GIB, swapTotal=GIB, swapFree=0.1 * GIB),
+                "mcgrupp": {
+                    **_cpu_host(4, 5),
+                    "memTotal": 16 * GIB,
+                    "memAvailable": 12 * GIB,
+                },
+                "idle": {
+                    **_cpu_host(16, 4),
+                    "memTotal": 64 * GIB,
+                    "memAvailable": 50 * GIB,
+                },
+            },
+            stores=[
+                {
+                    "host": "mcgrupp",
+                    "kind": "Pool",
+                    "name": "icculus",
+                    "fields": {"state": "ONLINE", "size": 36 * 1024**4, "free": 7 * 1024**4},
+                },
+                {
+                    "host": "mcgrupp",
+                    "kind": "Member",
+                    "name": "wwn-aaa",
+                    "pool": "icculus",
+                    "fields": {"state": "ONLINE", "checksum": 8, "checksumRise": 0},
+                },
+                {
+                    "host": "tela",
+                    "kind": "Volume",
+                    "name": "tela",
+                    "fields": {"state": "WARNING", "size": 1000, "free": 80},
+                },
+            ],
+            roles={"nas": "tela"},
+        ),
+        thermal={
+            "hosts": [
+                {"host": "bertha", "currentC": 69, "throttleEvents1h": 40},
+            ]
+        },
+        now=1,
+    )
+    assert result["cpu"]["utilizationPct"] < 15
+    assert result["memory"]["utilizationPct"] < 30
+    hosts = {row["host"]: row for row in result["constraints"]}
+    assert any(item["kind"] == "thermal" for item in hosts["bertha"]["items"])
+    assert any(item["kind"] == "memory" for item in hosts["bertha"]["items"])
+    assert any(item["kind"] == "storage" for item in hosts["mcgrupp"]["items"])
+    assert any(item["kind"] == "storage" for item in hosts["tela"]["items"])
+    assert any(row["id"] == "compute.thermal.bertha" for row in result["findings"])
+    assert any(row["id"] == "compute.storage.hosts" for row in result["findings"])
 
 
 def test_missing_utilization_is_not_zero():

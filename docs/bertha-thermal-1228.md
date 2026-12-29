@@ -1,49 +1,33 @@
 # Bertha thermal and memory comparison, 28 December 2026
 
-Read-only investigation. No stress tests, governor changes, power-limit changes, application restarts, or service placement changes were executed. A reboot is not evidence that cooling maintenance is complete.
+Read-only investigation. No stress tests, governor changes, power-limit changes, application restarts, or service placement changes were executed. A reboot is not evidence that cooling maintenance is complete. The thermal-duration collector remains a proposal and is not installed.
 
 ## Distinctions
 
-- Historical thermal risk: last-six-hour package temperature reached 98 C, and earlier boot history reached 100 C.
-- Current risk: package temperature was 48-50 C at the latest observation, with last-hour maximum 92 C.
-- Physical maintenance completion: `maint:bertha:1227` remains `unknown`. Operator confirmation has not been received.
-- Demonstrated effectiveness: not established. Current 50 C is not recovery from historical excursions above 90 C.
+- Physical maintenance: completed. The operator confirmed cooling maintenance and thermal paste reapplication. Exact maintenance timestamps and unreported procedures are not recorded.
+- Service recovery: observed. Bertha services and monitoring recovered after the earlier reboot. Recovery of services is not thermal remediation.
+- Thermal remediation effectiveness: not established. Current package temperature is a later observation, not a controlled before-and-after result.
+- Residual thermal risk: present. Historical peaks above 90 C, continuing throttle evidence, and the operator suspicion that Bertha may inherently run hot remain open.
+- Operator suspicion: Bertha may inherently run hot. That suspicion is not a measured thermal rating.
 
-These windows are successive observations, not a controlled before-and-after experiment.
+These windows are successive observations, not a controlled experiment.
+
+## Maintenance register
+
+`maint:bertha:1227` is `recovery-verification`. Physical work is operator-confirmed. Recovery verification of thermal effectiveness is still required. `actualStart` and `actualCompletion` remain unset because the operator did not report timestamps.
 
 ## Current observation
 
-- Boot time: 2026-12-27 10:14:14 America/New_York
-- Observation time: 2026-12-28 18:42 America/New_York
-- Package sensor: `platform_coretemp_0` `temp1` 48 C; earlier Prometheus sample 50 C
-- Console host temperature uses the maximum hwmon reading and is not the same series as package `temp1`
-- Load average: 1.12 on 4 CPUs
-- CPU utilization last hour: average 19.9%, maximum 24.9%
-- Memory: 31.2 GiB total, about 26.6 GiB available
-- Swap: 977 MiB total, about 902 MiB used
-- Current swap-in rate: near zero. Current swap-out rate: 0
-- Fan telemetry: absent
-- Package throttle count: 1,403,119
-- Last-hour package throttle increase: +38
-- Last-six-hour package throttle increase: +3,296
-- Package throttle duration sysfs: `package_throttle_total_time_ms` 11,010,624. Prometheus duration series remain absent.
+Later live preview samples continued to show Bertha package temperature in the 50-70 C range, last-hour throttle increases, and a six-hour peak near 99 C. Fan telemetry and Prometheus throttle-duration series remain absent. Package throttle duration remains present in sysfs.
 
-## Comparable windows
-
-| Window | Samples | Min C | Max C | Avg C | Share of samples ≥ 80 C |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| Last 6 hours | 361 | 46 | 98 | 60.9 | 20.5% |
-| Last 1 hour | 61 | 47 | 92 | 57.8 | 18.0% |
-
-The previous last-hour maximum was 94 C and the previous last-six-hour maximum was 96 C. The new six-hour maximum is higher because the window moved, not because a controlled experiment was run.
+High temperature has occurred during modest CPU load in earlier windows. Later samples also showed elevated CPU on Bertha while fleet CPU remained low. Aggregate fleet headroom does not clear this host constraint.
 
 ## Findings
 
-- Residual thermal risk remains. Peaks above 90 C continue after the reboot.
-- High temperature occurs during modest CPU load.
-- Package throttling continues.
+- Residual thermal risk remains after operator-confirmed physical maintenance.
+- Service recovery is not evidence that cooling work reduced thermal excursions.
 - Fan and throttle-duration coverage remain absent from Prometheus.
-- Swap occupancy remains high. Current paging is quiet. Available RAM is still about 27 GiB.
+- Swap occupancy on Bertha remains a separate memory constraint.
 
 ## Operator procedure for package throttle-duration instrumentation
 
@@ -59,4 +43,4 @@ Do not run stress tests or modify Bertha services from this finding.
 
 ## Maintenance status
 
-`maint:bertha:1227` remains `unknown`. Thermal remediation is not declared successful.
+Physical maintenance is completed. Thermal remediation is not declared successful.

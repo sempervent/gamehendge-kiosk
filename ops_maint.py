@@ -231,6 +231,7 @@ def public_view(records):
                 "recoveryStatus": row.get("recoveryStatus"),
                 "source": row.get("source"),
                 "synthetic": bool(row.get("synthetic")),
+                "note": row.get("note") or "",
             }
         )
     return visible

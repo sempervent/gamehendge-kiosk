@@ -16,7 +16,7 @@ export type Reconciliation={
  maintenance?:string[];coverage?:string[]
 }
 export type FleetHost={host:string;desiredState:string;observedAvailability:string;monitoringState:string;displayState:string;currentMeasurements?:string;provenance?:string[];lastSuccessfulObservation?:{at?:number;ageSeconds?:number;cpu?:number;temp?:number}}
-export type Maintenance={id?:string;target?:string;reason?:string;state?:string;expectedStart?:number;actualStart?:number;expectedCompletion?:number;actualCompletion?:number;dependencies?:string[];recoveryStatus?:string;synthetic?:boolean;preObservations?:Record<string,unknown>;postObservations?:Record<string,unknown>}
+export type Maintenance={id?:string;target?:string;reason?:string;state?:string;expectedStart?:number;actualStart?:number;expectedCompletion?:number;actualCompletion?:number;dependencies?:string[];recoveryStatus?:string;synthetic?:boolean;note?:string;preObservations?:Record<string,unknown>;postObservations?:Record<string,unknown>}
 export type ThermalHost={host:string;currentC?:number|null;sensor?:string|null;packageConflict?:boolean;alternatePackage?:{sensor?:string;value?:number}[];peakC?:number;minutesAbove?:number;cpu?:number|null;throttleEvents1h?:number|null;throttleSeconds1h?:number|null;durationAvailable?:boolean;fanAvailable?:boolean;freshness?:string;preMaintenance?:Record<string,unknown>;postMaintenance?:Record<string,unknown>}
 export type BackupHost={host:string;state:string;source?:string[];observedAt?:number|null;ageSeconds?:number|null;nextAction?:string}
 export type Operations={
