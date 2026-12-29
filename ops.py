@@ -8,6 +8,7 @@ from urllib.request import Request, urlopen
 
 import ops_backup
 import ops_brief
+import ops_compute
 import ops_eval
 import ops_fleet
 import ops_forecast
@@ -15,6 +16,8 @@ import ops_gatus
 import ops_incidents
 import ops_inventory
 import ops_maint
+import ops_migration
+import ops_observe
 import ops_policy
 import ops_resources
 import ops_rules
@@ -76,7 +79,7 @@ def forecasts(snapshot, policy):
             if not ops_eval.valid_forecast_key(key):
                 continue
             found[key] = ops_forecast.linear_trend(
-                _series_samples(series), min_samples, min_hours
+                _series_samples(series), min_samples, min_hours, unit="kib"
             )
         for series in _range(
             "gamehendge_kiosk_pool_size_bytes - gamehendge_kiosk_pool_free_bytes",
@@ -534,7 +537,7 @@ def evaluate(snapshot, persist=True, db=None):
             else ops_gatus.load()
         )
         inventory = (
-            ops_inventory.load_payload(snapshot["inventoryReceipts"])
+            ops_inventory.load_payload(snapshot["inventoryReceipts"], now=snapshot.get("at"))
             if snapshot.get("inventoryReceipts")
             else ops_inventory.load()
         )
@@ -558,9 +561,28 @@ def evaluate(snapshot, persist=True, db=None):
         result["fleet"] = fleet
         result["maintenance"] = ops_maint.public_view(maintenance)
         result["backup"] = backup
+        result["backupInventory"] = ops_backup.asset_inventory()
         result["thermal"] = thermal
-        result["gatus"] = ops_gatus.with_interpretation(gatus)
-        result["inventory"] = inventory
+        desired_bertha = "in-service"
+        bertha = next((row for row in (fleet.get("hosts") or []) if row.get("host") == "bertha"), None)
+        if bertha and bertha.get("desiredState") == "intentionally-offline":
+            desired_bertha = "intentionally-offline"
+        result["gatus"] = ops_gatus.with_interpretation(
+            gatus, desired_bertha=desired_bertha, now=snapshot.get("at")
+        )
+        result["inventory"] = ops_inventory.compare_prometheus(inventory, snapshot)
+        result["compute"] = ops_compute.aggregate(
+            snapshot,
+            policy,
+            fleet,
+            inventory=result["inventory"],
+            thermal=thermal,
+            now=snapshot.get("at"),
+        )
+        result["independent"] = ops_observe.summarize(
+            snapshot, result["gatus"], result["inventory"], now=snapshot.get("at")
+        )
+        result["migration"] = ops_migration.current()
         result["degraded"] = bool(snapshot.get("degraded") or snapshot.get("sourceFailure"))
         result["sourceFailure"] = snapshot.get("sourceFailure")
         result["lastSuccessfulAt"] = snapshot.get("lastSuccessfulAt")

@@ -342,6 +342,36 @@ def _butter_observation(**overrides):
     return payload
 
 
+def test_unsigned_live_butter_observation_is_not_trusted():
+    unsigned = _butter_observation(fixture=False)
+    loaded = ops_inventory.load_payload(unsigned)
+    assert loaded["receipts"] == []
+    assert loaded["source"] == "untrusted"
+    wrapped = ops_inventory.load_payload(
+        {
+            "schema": "butter.observation.v1",
+            "fixture": False,
+            "observations": [_butter_observation(fixture=False)],
+        }
+    )
+    assert wrapped["receipts"] == []
+    assert wrapped["source"] == "untrusted"
+    accepted = ops_inventory.load_payload(
+        {
+            "schema": "butter.observation.v1",
+            "fixture": False,
+            "collector": {
+                "authenticated": True,
+                "producer_id": "butter-preview-producer",
+                "verification_boundary": "butter-collector-outside-kiosk",
+                "preview_only": True,
+            },
+            "observations": [_butter_observation(fixture=False)],
+        }
+    )
+    assert len(accepted["receipts"]) == 1
+
+
 def test_butter_observation_adapter_accepts_verified_fixture():
     loaded = ops_inventory.load_payload(
         {"schema": "butter.observation.v1", "fixture": True, "observations": [_butter_observation()]}
@@ -363,13 +393,76 @@ def test_butter_observation_adapter_rejects_unverified_unauthorized_and_stale():
     unauthorized = ops_inventory.load_payload(
         _butter_observation(authorization_outcome={"allowed": False, "reason": "denied"})
     )
-    stale = ops_inventory.load_payload(
+    still_current = ops_inventory.load_payload(
         _butter_observation(observation_freshness={"age_s": 120, "max_age_s": 60})
     )
+    stale = ops_inventory.load_payload(
+        _butter_observation(observation_freshness={"age_s": 8000, "max_age_s": 60})
+    )
+    health_current = ops_inventory.load_payload(
+        _butter_observation(
+            capability_id="host.health",
+            observation_freshness={"age_s": 120, "max_age_s": 60},
+        )
+    )
+    health_stale = ops_inventory.load_payload(
+        _butter_observation(
+            capability_id="host.health",
+            observation_freshness={"age_s": 2000, "max_age_s": 60},
+        )
+    )
     malformed = ops_inventory.load_payload({"schema_version": "butter.observation.v0"})
-    for loaded in (unverified, unauthorized, stale, malformed):
+    assert still_current["receipts"]
+    assert still_current["receipts"][0]["freshness"] == "current"
+    assert still_current["receipts"][0]["capabilityCurrentAgeS"] == 7200.0
+    assert health_current["receipts"]
+    assert health_current["receipts"][0]["freshness"] == "current"
+    for loaded in (unverified, unauthorized, stale, health_stale, malformed):
         assert loaded["receipts"] == []
         assert loaded["unsupported"]
+    assert stale["staleReceipts"]
+    assert health_stale["staleReceipts"]
+
+
+def test_system_identity_maps_installed_capacity_and_local_hostname():
+    raw = {
+        "schema_name": "butter.receipt.v1",
+        "fixture": True,
+        "task_id": "identity-local",
+        "completed_at": "2026-12-29T00:29:17Z",
+        "request": {
+            "capability_name": "system.identity",
+            "capability_version": "1.0.0",
+            "target": "local",
+        },
+        "context": {"requesting_identity": "local:sempervent:uid=1000@olesteamy", "target": "local"},
+        "authorization": {"allowed": True, "reason": "authorized R0 local observation"},
+        "verification": {"passed": True},
+        "execution": {
+            "payload": {
+                "hostname": "olesteamy",
+                "machine_id": "188120187515478f9565ee146f265435",
+                "architecture": "x86_64",
+                "cpu_count": 4,
+                "logical_cpu_count": 4,
+                "mem_total_kib": 16215756,
+                "collected_at": "2026-12-29T00:29:17Z",
+            }
+        },
+    }
+    loaded = ops_inventory.load_payload(
+        raw,
+        now=ops_inventory._unix("2026-12-29T00:40:00Z"),
+    )
+    assert len(loaded["receipts"]) == 1
+    receipt = loaded["receipts"][0]
+    assert receipt["observedHost"] == "olesteamy"
+    assert receipt["cpuCount"] == 4
+    assert receipt["architecture"] == "x86_64"
+    assert receipt["memTotalKib"] == 16215756
+    assert receipt["memTotalBytes"] == 16215756 * 1024
+    assert receipt["capabilityCurrentAgeS"] == 7200.0
+    assert "60-second producer window" in receipt["freshnessSemantics"]
 
 
 def test_gatus_proposed_fixture_is_not_commissioned():
@@ -559,3 +652,249 @@ def test_failed_receipt_fixture_is_not_live_inventory():
     assert loaded["receipts"] == []
     assert loaded["unsupported"]
     assert data["synthetic"] is True
+
+
+def test_gatus_statuses_map_to_contract_and_keep_application_unverified():
+    rows = [
+        {
+            "name": "bertha-reachability",
+            "results": [{"success": True, "timestamp": "2026-12-28T23:25:58.942710411Z"}],
+        },
+        {
+            "name": "prometheus-ready",
+            "results": [{"success": True, "timestamp": "2026-12-28T23:25:59.16600215Z"}],
+        },
+        {
+            "name": "olesteamy-reachability",
+            "results": [{"success": True, "timestamp": "2026-12-28T23:25:59.386755316Z"}],
+        },
+        {"name": "unknown-check", "results": [{"success": True, "timestamp": 1}]},
+    ]
+    live = ops_gatus.from_statuses(rows, commissioned=True, source="gatus-live", fixture=False)
+    assert live["schema"] == "gamehendge.gatus.v1"
+    assert live["commissioned"] is True
+    assert live["fixture"] is False
+    assert {row["check"] for row in live["observations"]} == {
+        "connectivity",
+        "prometheus-ready",
+    }
+    ole = next(row for row in live["observations"] if row["host"] == "olesteamy")
+    assert "unverified" in ole["note"]
+    interpreted = ops_gatus.interpret(live, now=live["observations"][0]["observedAt"] + 10)
+    assert interpreted["state"] == "BERTHA ONLINE / PROMETHEUS ONLINE"
+    assert interpreted["applicationHealth"] == "unverified"
+    fixture = ops_gatus.from_statuses(rows, commissioned=True, source="fixture", fixture=True)
+    assert fixture["commissioned"] is False
+    assert fixture["fixture"] is True
+
+
+def test_gatus_fixture_states_are_distinct(monkeypatch):
+    monkeypatch.setattr(ops, "forecasts", lambda snapshot, policy: {})
+    monkeypatch.setattr(ops, "history", lambda snapshot, policy: snapshot.get("history") or {})
+    expected = {
+        "gatus-bertha-prometheus-online": "BERTHA ONLINE / PROMETHEUS ONLINE",
+        "gatus-prometheus-unavailable": "BERTHA ONLINE / PROMETHEUS UNAVAILABLE",
+        "gatus-bertha-unreachable": "BERTHA UNREACHABLE",
+        "gatus-bertha-intentional-offline": "BERTHA INTENTIONALLY OFFLINE",
+        "gatus-unavailable": "GATUS UNAVAILABLE",
+        "gatus-stale": "OBSERVATION STALE",
+        "gatus-application-unverified": "BERTHA ONLINE / PROMETHEUS ONLINE",
+    }
+    for name, state in expected.items():
+        data = ops_fixture.scenario(name)
+        result = ops.evaluate(data, persist=False)
+        assert result["gatus"]["fixture"] is True
+        assert result["gatus"]["commissioned"] is False
+        assert result["gatus"]["interpretation"]["state"] == state
+        assert result["gatus"]["interpretation"]["applicationHealth"] == "unverified"
+        assert "SYNTHETIC" in result["fixtureLabel"]
+
+
+def test_absolute_capacity_change_is_not_dismissed_as_flat():
+    import ops_forecast
+
+    # Large volume, small relative daily change, but ~60 GiB lost over the window.
+    samples = []
+    start = 10 * (1 << 40)
+    for hour in range(12):
+        samples.append((hour * 3600, start + hour * (5 * (1 << 30))))
+    trend = ops_forecast.linear_trend(samples, 8, 6, unit="bytes")
+    assert trend["status"] == "ok"
+    assert trend["absoluteSignificant"] is True
+    assert trend["kind"] != "flat"
+    kib_samples = [(hour * 3600, 10_667_119_704 - hour * 800_000) for hour in range(12)]
+    kib = ops_forecast.linear_trend(kib_samples, 8, 6, unit="kib")
+    assert kib["absoluteSignificant"] is True
+    assert kib["kind"] != "flat"
+
+
+def test_migration_and_backup_inventory_do_not_claim_completion():
+    import ops_backup
+    import ops_migration
+
+    migration = ops_migration.current()
+    assert migration["state"] == "planned"
+    assert migration["complete"] is False
+    assert migration["originalRetained"] is True
+    assert migration["backupEvidence"] == "missing"
+    inventory = ops_backup.asset_inventory()
+    assert inventory["covered"] == 0
+    assert inventory["required"] == 13
+    assert all(row["backupExists"] is False for row in inventory["assets"])
+    assert all(row["restoreDemonstrated"] is False for row in inventory["assets"])
+    assert all(row["destinationIndependent"] is False for row in inventory["assets"])
+    assert all(row["coverage"] == "missing" for row in inventory["assets"])
+    assert all(row["restoreTestKnown"] is False for row in inventory["assets"])
+    contract = inventory["statusContract"]
+    assert contract["capability"] == "backup.status"
+    assert contract["implemented"] is False
+    assert contract["execute"] is False
+    assert "restore demonstrated" in contract["requiredDistinctions"]
+
+
+def test_butter_prometheus_conflict_is_shown(monkeypatch):
+    monkeypatch.setattr(ops, "forecasts", lambda snapshot, policy: {})
+    monkeypatch.setattr(ops, "history", lambda snapshot, policy: snapshot.get("history") or {})
+    data = ops_fixture.scenario("conflicting-butter-prometheus")
+    result = ops.evaluate(data, persist=False)
+    assert result["inventory"]["fixture"] is True
+    assert result["inventory"]["conflicts"]
+    conflict = result["inventory"]["conflicts"][0]
+    assert conflict["sources"]["butter"] == "offline"
+    assert conflict["sources"]["prometheus"] == "online"
+    assert "silently" in conflict["note"]
+    assert result["independent"]["conflictCount"] >= 1
+    assert result["independent"]["applicationCorrectness"] == "unverified"
+
+
+def test_gatus_receipt_handoff_is_bounded_and_fail_closed(tmp_path):
+    import ops_handoff
+
+    rows = [
+        {
+            "name": "bertha-reachability",
+            "results": [{"success": True, "timestamp": "2026-12-28T23:40:58.942807404Z"}],
+        },
+        {
+            "name": "prometheus-ready",
+            "results": [{"success": True, "timestamp": "2026-12-28T23:40:59.165744459Z"}],
+        },
+    ]
+    observations = ops_gatus.from_statuses(rows, commissioned=True, source="gatus-live", fixture=False)
+    receipt = ops_handoff.wrap_observations(
+        observations,
+        collector_id="test-collector",
+        source_host="errand-wolfe",
+        provenance="independent-collector",
+    )
+    path = tmp_path / "gatus-receipt.json"
+    ops_handoff.publish_atomic(path, receipt)
+    loaded = ops_handoff.load(path, now=ops_gatus.from_statuses(rows)["observations"][0]["observedAt"] + 10)
+    assert loaded["schema"] == "gamehendge.gatus.receipt.v1"
+    assert loaded["state"] == "ok"
+    assert loaded["sourceBind"] == "127.0.0.1:8080"
+    untrusted = dict(receipt)
+    untrusted["provenance"] = "lan-anonymous"
+    assert ops_handoff.validate(untrusted)["state"] == "untrusted-provenance"
+    missing = ops_handoff.load(tmp_path / "absent.json")
+    assert missing["state"] == "unavailable"
+
+
+def test_verified_butter_receipt_maps_and_preserves_conflict():
+    raw = {
+        "schema_name": "butter.receipt.v1",
+        "task_id": "live-time",
+        "completed_at": "2026-12-28T23:41:48.260484Z",
+        "request": {
+            "capability_name": "time.status",
+            "capability_version": "1.0.0",
+            "target": "olesteamy",
+        },
+        "context": {"requesting_identity": "local:sempervent:uid=1000@errand-wolfe", "target": "olesteamy"},
+        "authorization": {"allowed": True, "reason": "authorized R1 remote observation"},
+        "verification": {"passed": True},
+        "execution": {
+            "payload": {
+                "timezone_conflict": True,
+                "timezone_conflict_detail": "timedatectl=America/New_York, localtime=America/New_York, etc_timezone=Etc/UTC",
+                "collected_at": "2026-12-28T23:41:48.211162Z",
+            }
+        },
+    }
+    loaded = ops_inventory.load_payload(
+        {
+            "schema": "butter.receipt.v1",
+            "collector": {
+                "authenticated": True,
+                "producer_id": "butter-preview-producer",
+                "verification_boundary": "butter-collector-outside-kiosk",
+            },
+            "receipts": [raw],
+        },
+        now=ops_inventory._unix("2026-12-28T23:41:50Z"),
+    )
+    assert len(loaded["receipts"]) == 1
+    receipt = loaded["receipts"][0]
+    assert receipt["capability"] == "time.status"
+    assert receipt["executionHost"] == "errand-wolfe"
+    assert receipt["observedHost"] == "olesteamy"
+    assert receipt["conflictingObservations"]
+    compared = ops_inventory.compare_prometheus(loaded, {"targets": []})
+    assert compared["conflicts"]
+    still_current = ops_inventory.load_payload(
+        {
+            "schema": "butter.receipt.v1",
+            "collector": {
+                "authenticated": True,
+                "producer_id": "butter-preview-producer",
+                "verification_boundary": "butter-collector-outside-kiosk",
+            },
+            "receipts": [raw],
+        },
+        now=ops_inventory._unix("2026-12-28T23:50:00Z"),
+    )
+    assert len(still_current["receipts"]) == 1
+    stale = ops_inventory.load_payload(
+        {
+            "schema": "butter.receipt.v1",
+            "collector": {
+                "authenticated": True,
+                "producer_id": "butter-preview-producer",
+                "verification_boundary": "butter-collector-outside-kiosk",
+            },
+            "receipts": [raw],
+        },
+        now=ops_inventory._unix("2026-12-29T00:15:00Z"),
+    )
+    assert stale["receipts"] == []
+    assert stale["staleReceipts"]
+    replay = ops_inventory.load_payload(
+        {
+            "schema": "butter.receipt.v1",
+            "collector": {
+                "authenticated": True,
+                "producer_id": "butter-preview-producer",
+                "verification_boundary": "butter-collector-outside-kiosk",
+            },
+            "receipts": [raw, raw],
+        },
+        now=ops_inventory._unix("2026-12-28T23:41:50Z"),
+    )
+    assert len(replay["receipts"]) == 1
+    assert any(row.get("reason") == "replayed receipt" for row in replay["unsupported"])
+
+
+def test_independent_view_keeps_gatus_when_prometheus_unavailable(monkeypatch):
+    monkeypatch.setattr(ops, "forecasts", lambda snapshot, policy: {})
+    monkeypatch.setattr(ops, "history", lambda snapshot, policy: snapshot.get("history") or {})
+    data = ops_fixture.scenario("gatus-prometheus-unavailable")
+    data["sourceFailure"] = "prometheus"
+    data["degraded"] = True
+    result = ops.evaluate(data, persist=False)
+    assert result["independent"]["prometheus"]["state"] == "unavailable"
+    assert result["independent"]["gatus"]["available"] is True
+    assert result["gatus"]["interpretation"]["state"] == "BERTHA ONLINE / PROMETHEUS UNAVAILABLE"
+    assert "prometheus" not in result["independent"]["remainingSources"]
+    assert "gatus" in result["independent"]["remainingSources"]
+    assert result["independent"]["synthetic"] is True
+    assert "SYNTHETIC" in result["independent"]["note"]

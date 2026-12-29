@@ -98,7 +98,7 @@ The SNMP storage helper automatically probes QNAP Storage Manager, extended and 
 
 ## Release 0.5.2
 
-Storage inventory now keeps pool, dataset, RAID member and SMART disk identities on the collector that produced them. The optional ZFS helper publishes topology, dataset used space and member error counters. A separate SMART helper publishes disk health without sharing the ZFS timestamp. Historical checksum or CRC counters are shown as history while an online pool remains operationally healthy. Stale last-known values stay visible and are not treated as current health. Dataset available space is labeled as shared and is not summed.
+Storage inventory now keeps pool, dataset, RAID member and SMART disk identities on the collector that produced them. The optional ZFS helper publishes topology, dataset used space and member error counters. A separate SMART helper publishes disk health without sharing the ZFS timestamp. Historical checksum or CRC counters are shown as history. An ONLINE pool with those counters is operational, not completely healthy, and not currently classified as failed. Stale last-known values stay visible and are not treated as current health. Dataset available space is labeled as shared and is not summed.
 
 ## Release 0.5.3
 
@@ -132,9 +132,13 @@ Thermal findings include optional package throttle duration and window percentag
 
 Dashboard timestamps use America/New_York. Clock offset, timezone inventory and Prometheus outages are evaluated without treating missing measurements as recovery. Private policy is loaded through systemd credentials. See [operations](operations.md).
 
+## Release 0.8.0
+
+Fleet CPU and memory gauges, the Compute view, and observed-cohort coverage are prepared as the display release. Production independent receipt ingestion remains disabled. Production remains 0.7.1 until the operator performs the authorized upgrade. See [release 0.8.0](release-0.8.0.md), [compute aggregation](compute-aggregation.md), and [SUMMA operations](summa-1228.md).
+
 ## Release 0.7.1
 
-Incident detail answers the operational questions. Storage opens on a known-store overview. Scrapes fit the rack display. Independent monitoring and inventory receipts remain fixture-only. Production upgrade instructions are in [release 0.7.1](release-0.7.1.md).
+Incident detail answers the operational questions. Storage opens on a known-store overview. Scrapes fit the rack display. Independent monitoring and inventory receipts remain fixture-only in production. Production upgrade instructions are in [release 0.7.1](release-0.7.1.md). Isolated preview work after 0.7.1 is documented in [Vigilia operations](vigilia-1228.md).
 
 ## Release 0.7.0
 

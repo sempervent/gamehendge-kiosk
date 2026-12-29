@@ -8,6 +8,18 @@ nav:
   - Security coverage: security-coverage.md
   - Incident register: incident-register.md
   - Bertha thermal: bertha-thermal-1228.md
+  - McGrupp storage: mcgrupp-1228.md
+  - Tela inspection: tela-1228.md
   - Bertha storage plan: bertha-storage-migration.md
   - BUTTER adapter review: butter-adapter-review.md
   - Release 0.7.1: release-0.7.1.md
+  - Release 0.8.0: release-0.8.0.md
+  - Backup status contract: backup-status-contract.md
+  - Compute aggregation: compute-aggregation.md
+  - SUMMA operations: summa-1228.md
+  - CONSOLIDATIO operations: consolidatio-1228e.md
+  - Gatus handoff: gatus-handoff.md
+  - Integratio operations: integratio-1228.md
+  - Vigilia operations: vigilia-1228.md
+  - Backup inventory: backup-inventory.md
+  - Heimdall pilot: heimdall-pilot.md

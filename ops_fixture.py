@@ -18,6 +18,19 @@ SCENARIOS = (
     "clock-timezone",
     "stale-observations",
     "missing-collectors",
+    "conflicting-butter-prometheus",
+    "gatus-bertha-prometheus-online",
+    "gatus-prometheus-unavailable",
+    "gatus-bertha-unreachable",
+    "gatus-bertha-intentional-offline",
+    "gatus-stale",
+    "gatus-unavailable",
+    "gatus-application-unverified",
+    "compute-partial",
+    "compute-unknown",
+    "compute-high-cpu",
+    "compute-high-memory",
+    "compute-host-saturation",
 )
 
 
@@ -44,6 +57,14 @@ def base_snapshot(now=1_798_385_200):
         stats[host] = {
             "cpu": 22.0,
             "ram": 41.0,
+            "cpuIdle": 0.78,
+            "cpuIowait": 0.01,
+            "cpuSteal": 0.0,
+            "steal": 0.0,
+            "memTotal": 16 * 1024**3,
+            "memAvailable": int(0.59 * 16 * 1024**3),
+            "swapTotal": 2 * 1024**3,
+            "swapFree": 2 * 1024**3,
             "load": 0.6,
             "cpus": 4,
             "boot": 86400,
@@ -82,14 +103,15 @@ def base_snapshot(now=1_798_385_200):
             _target("bertha", "snmp-exporter", "up", now, 30),
         ]
     )
-    stats["bertha"].update({"cpu": 33.4, "temp": 62.0, "throttle1h": 4, "boot": 54 * 86400, "freeRoot": 17.0})
+    stats["bertha"].update({"cpu": 33.4, "cpuIdle": 0.666, "temp": 62.0, "throttle1h": 4, "boot": 54 * 86400, "freeRoot": 17.0})
+    stats["pi-hole"].update({"cpus": 1, "memTotal": 512 * 1024**2, "memAvailable": int(0.59 * 512 * 1024**2)})
     sensors[0]["value"] = 62.0
     stats["nas"] = {"uptime": 100000, "uptimeStamp": now, "retries": 0}
     stats["home"] = {"available": 40, "entities": 44, "binary": 8}
     stats["storage"] = {"kioskAt": now - 40, "kioskSmartAt": now - 40}
     return {
         "at": now,
-        "release": "0.7.1",
+        "release": "0.8.0",
         "displayTimezone": "America/New_York",
         "synthetic": True,
         "scenario": "normal",
@@ -217,19 +239,29 @@ def scenario(name, now=1_798_385_200):
         data["gatus"] = {
             "schema": "gamehendge.gatus.v1",
             "commissioned": False,
+            "source": "fixture",
             "fixture": True,
             "observations": [
                 {
-                    "resourceId": "host:olesteamy",
-                    "host": "olesteamy",
-                    "check": "availability",
-                    "status": "unknown",
+                    "resourceId": "host:bertha",
+                    "host": "bertha",
+                    "check": "connectivity",
+                    "status": "up",
                     "observedAt": now - 30,
                     "provenance": "synthetic-gatus-fixture",
                     "fixture": True,
-                }
+                },
+                {
+                    "resourceId": "service:prometheus",
+                    "host": "bertha",
+                    "check": "prometheus-ready",
+                    "status": "down",
+                    "observedAt": now - 30,
+                    "provenance": "synthetic-gatus-fixture",
+                    "fixture": True,
+                },
             ],
-            "note": "Synthetic Gatus fixture. Not live independent monitoring.",
+            "note": "SYNTHETIC Gatus fixture. Not live independent monitoring.",
         }
         data["fixtureLabel"] = "SYNTHETIC · Prometheus unavailable · fleet is not confirmed down"
         return data
@@ -396,6 +428,120 @@ def scenario(name, now=1_798_385_200):
     if name == "missing-collectors":
         data["targets"] = [row for row in data["targets"] if row["job"] != "qnap"]
         data["fixtureLabel"] = "SYNTHETIC · Missing collectors"
+        return data
+    if name == "conflicting-butter-prometheus":
+        data["inventoryReceipts"] = {
+            "schema": "gamehendge.inventory.receipt.v1",
+            "fixture": True,
+            "receipts": [
+                {
+                    "resourceId": "host:bertha",
+                    "hostId": "fixture-bertha",
+                    "observedAt": now,
+                    "capability": "host.health",
+                    "capabilityVersion": "1",
+                    "receiptId": "fixture-conflict-bertha",
+                    "verificationStatus": "passed",
+                    "provenance": "synthetic-butter-fixture",
+                    "observedAvailability": "offline",
+                    "fixture": True,
+                }
+            ],
+        }
+        data["fixtureLabel"] = "SYNTHETIC · Conflicting BUTTER and Prometheus evidence"
+        return data
+    if name == "compute-partial":
+        data["targets"] = [
+            {**target, "state": "down" if target.get("host") == "mcgrupp" else target.get("state")}
+            for target in data["targets"]
+        ]
+        data["fixtureLabel"] = "SYNTHETIC · partial fleet coverage · not live infrastructure"
+        return data
+    if name == "compute-unknown":
+        data["errors"] = ["targets", "compute"]
+        data["sourceFailure"] = "prometheus"
+        data["degraded"] = True
+        data["fixtureLabel"] = "SYNTHETIC · unknown fleet utilization · not live infrastructure"
+        return data
+    if name == "compute-high-cpu":
+        for host, stats in data["stats"].items():
+            if isinstance(stats, dict) and "cpu" in stats:
+                stats.update({"cpu": 92.0, "cpuIdle": 0.08})
+        data["fixtureLabel"] = "SYNTHETIC · high CPU utilization · not live infrastructure"
+        return data
+    if name == "compute-high-memory":
+        for host, stats in data["stats"].items():
+            if isinstance(stats, dict) and "memTotal" in stats:
+                stats["memAvailable"] = int(0.08 * stats["memTotal"])
+                stats["ram"] = 92.0
+        data["fixtureLabel"] = "SYNTHETIC · high memory utilization · not live infrastructure"
+        return data
+    if name == "compute-host-saturation":
+        data["stats"]["bertha"].update({"cpu": 97.0, "cpuIdle": 0.03, "cpus": 4})
+        data["stats"]["pi-hole"].update({"cpu": 4.0, "cpuIdle": 0.96, "cpus": 1})
+        data["fixtureLabel"] = "SYNTHETIC · single-host saturation · not live infrastructure"
+        return data
+    if name.startswith("gatus-"):
+        observations = [
+            {
+                "resourceId": "host:bertha",
+                "host": "bertha",
+                "check": "connectivity",
+                "status": "up",
+                "observedAt": now,
+                "provenance": "synthetic-gatus-fixture",
+                "fixture": True,
+            },
+            {
+                "resourceId": "service:prometheus",
+                "host": "bertha",
+                "check": "prometheus-ready",
+                "status": "up",
+                "observedAt": now,
+                "provenance": "synthetic-gatus-fixture",
+                "fixture": True,
+            },
+        ]
+        if name == "gatus-prometheus-unavailable":
+            observations[1]["status"] = "down"
+        elif name == "gatus-bertha-unreachable":
+            observations[0]["status"] = "down"
+            observations[1]["status"] = "unknown"
+        elif name == "gatus-stale":
+            for row in observations:
+                row["observedAt"] = now - 900
+        data["gatus"] = {
+            "schema": "gamehendge.gatus.v1",
+            "commissioned": False,
+            "source": "fixture",
+            "fixture": True,
+            "observations": observations,
+            "note": "SYNTHETIC Gatus state. Not live independent monitoring.",
+        }
+        if name == "gatus-bertha-intentional-offline":
+            data["expectedOffline"] = ["bertha"]
+            data["maintenanceRegister"] = [
+                {
+                    "id": "maint:bertha:intentional",
+                    "target": "bertha",
+                    "reason": "SYNTHETIC intentional offline",
+                    "state": "in-progress",
+                }
+            ]
+        if name == "gatus-unavailable":
+            data["gatus"] = {
+                "schema": "gamehendge.gatus.v1",
+                "commissioned": False,
+                "source": "absent",
+                "fixture": True,
+                "observations": [],
+                "note": "SYNTHETIC Gatus unavailable. Not live independent monitoring.",
+            }
+        if name == "gatus-application-unverified":
+            data["gatus"]["note"] = (
+                "SYNTHETIC Gatus host checks succeeded. Console application health is unverified."
+            )
+        data["fixtureLabel"] = f"SYNTHETIC · {name}"
         return data
     raise ValueError(f"Unknown scenario {name}")
 

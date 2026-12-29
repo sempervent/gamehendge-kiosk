@@ -289,6 +289,26 @@ def attach_forecast(finding, forecasts, key):
         finding.setdefault("evidence", []).append(
             f"Forecast {trend.get('kind')} over {trend.get('hours', 0):.1f}h from {trend.get('samples')} samples."
         )
+    if trend.get("status") == "ok" and trend.get("windowChange") is not None:
+        change = float(trend.get("windowChange"))
+        unit = trend.get("unit") or "units"
+        if unit == "kib":
+            display = f"{change * 1024 / 1024**3:.1f} GiB"
+        elif unit == "bytes":
+            display = f"{change / 1024**3:.1f} GiB"
+        else:
+            display = f"{change:.0f} {unit}"
+        finding.setdefault("evidence", []).append(
+            "Absolute change over the observed window: " + display + "."
+        )
+        if trend.get("absoluteSignificant") and trend.get("kind") != "flat":
+            finding.setdefault("evidence", []).append(
+                "Absolute change is operationally significant even if the percentage of total volume is small."
+            )
+        if not trend.get("exhaustionSupported"):
+            finding.setdefault("evidence", []).append(
+                "Exhaustion forecast withheld: history, fit, or direction is insufficient."
+            )
     return finding
 
 

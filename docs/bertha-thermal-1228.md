@@ -1,54 +1,46 @@
-# Bertha thermal comparison, 28 December 2026
+# Bertha thermal and memory comparison, 28 December 2026
 
-Read-only investigation. No stress tests were run. A reboot is not evidence that cooling maintenance is complete.
+Read-only investigation. No stress tests, governor changes, power-limit changes, application restarts, or service placement changes were executed. A reboot is not evidence that cooling maintenance is complete. The thermal-duration collector remains a proposal and is not installed.
 
-## Boot and current observation
+## Distinctions
 
-- Boot time: 2026-12-27 10:14:14 America/New_York
-- Uptime at 17:55: 1 day 7 hours
-- Package sensor: `platform_coretemp_0` `Package id 0`
-- Prometheus package temperature at 17:56: 49 C, later samples 73 C. The sensor swings quickly.
-- SSH sysfs package reading at 17:55: 73 C; cores 68 C and 74 C
-- Load average: about 1.05 to 1.69 on 4 CPUs
-- CPU utilization: ordinary workload, roughly 3% to 27% depending on the sample window
-- Memory: 31 GiB total, about 26 GiB available
-- Swap: 976 MiB total, about 922 MiB used
-- Fan telemetry: absent. Missing fan RPM is not proof of fan failure.
-- Package throttle duration coverage: lifetime counters exist; interval duration is not collected as a rate series
-- Console thermal summary: 6 hour peak 100 C, 89 minutes at or above 80 C
+- Physical maintenance: completed. The operator confirmed cooling maintenance and thermal paste reapplication. Exact maintenance timestamps and unreported procedures are not recorded.
+- Service recovery: observed. Bertha services and monitoring recovered after the earlier reboot. Recovery of services is not thermal remediation.
+- Thermal remediation effectiveness: not established. Current package temperature is a later observation, not a controlled before-and-after result.
+- Residual thermal risk: present. Historical peaks above 90 C, continuing throttle evidence, and the operator suspicion that Bertha may inherently run hot remain open.
+- Operator suspicion: Bertha may inherently run hot. That suspicion is not a measured thermal rating.
 
-## Comparable windows
+These windows are successive observations, not a controlled experiment.
 
-Lifetime throttle counts must not be compared across boots. The previous boot accumulated a large lifetime counter. The current boot counter reset.
+## Maintenance register
 
-| Window | Samples | Min C | Max C | Avg C | Share of samples ≥ 80 C |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| 24 hours before reboot | 1407 | 47 | 100 | 66.3 | 31.3% |
-| Current boot after first 5 minutes | 1897 | 45 | 100 | 65.5 | 30.6% |
-| Last 6 hours | 361 | 46 | 100 | 63.2 | 24.1% |
-| Last 1 hour | 61 | 47 | 94 | 60.0 | 19.7% |
+`maint:bertha:1227` is `recovery-verification`. Physical work is operator-confirmed. Recovery verification of thermal effectiveness is still required. `actualStart` and `actualCompletion` remain unset because the operator did not report timestamps.
 
-Package throttle counter deltas:
+## Current observation
 
-- 24 hours before reboot: +1,582,375
-- First 6 hours after reboot: +7,465
-- Current boot through 17:54: +1,402,993
-- Last 6 hours: +29,130
-- Last 1 hour: +38
+Later live preview samples continued to show Bertha package temperature in the 50-70 C range, last-hour throttle increases, and a six-hour peak near 99 C. Fan telemetry and Prometheus throttle-duration series remain absent. Package throttle duration remains present in sysfs.
 
-The last hour is quieter than the preceding hours. Peaks of 100 C remain present after the reboot.
+High temperature has occurred during modest CPU load in earlier windows. Later samples also showed elevated CPU on Bertha while fleet CPU remained low. Aggregate fleet headroom does not clear this host constraint.
 
-## Conclusion
+## Findings
 
-The available evidence does **not** support a cooling improvement. Temperature distribution and 100 C peaks are similar to the pre-reboot window. Recent throttle rate is lower than the pre-reboot day, but that is not enough to declare the thermal problem resolved.
+- Residual thermal risk remains after operator-confirmed physical maintenance.
+- Service recovery is not evidence that cooling work reduced thermal excursions.
+- Fan and throttle-duration coverage remain absent from Prometheus.
+- Swap occupancy on Bertha remains a separate memory constraint.
 
-Status: **insufficient evidence of improvement; residual thermal risk remains**.
+## Operator procedure for package throttle-duration instrumentation
 
-Operator confirmation is still required for:
+This procedure is justified because duration is present in sysfs and absent from Prometheus. Do not install it under the current directive.
 
-- Actual maintenance performed
-- Approximate start and completion
-- Current service availability
-- Whether the maintenance blackout is retired
+1. Confirm the textfile directory used by node-exporter on Bertha.
+2. Copy `monitoring/thermal_throttle.py`, `monitoring/textfile_dir.py`, and `monitoring/install_thermal.sh` to Bertha through an authorized operator path.
+3. Run `sudo bash monitoring/install_thermal.sh` only after separate authorization.
+4. Confirm `gamehendge_cpu_package_throttle_seconds_total` appears in Prometheus.
+5. Do not clear kernel counters. Duration is time spent throttled, not lost throughput.
 
-The recorded maintenance entry `maint:bertha:1227` remains `unknown`.
+Do not run stress tests or modify Bertha services from this finding.
+
+## Maintenance status
+
+Physical maintenance is completed. Thermal remediation is not declared successful.

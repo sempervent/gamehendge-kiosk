@@ -316,6 +316,7 @@ def test_zfs_status_parser_and_dataset_names():
             "	  raidz1-0  ONLINE       0     0     0",
             "	    /dev/disk/by-id/wwn-aaa  ONLINE       0     0     4",
             "	    /dev/disk/by-id/wwn-bbb  ONLINE       0     0     0",
+            " scan: scrub repaired 0B in 1 days 07:33:49 with 0 errors on Sun Dec 14 07:57:51 2026",
             "errors: No known data errors",
             "  pool: vault",
             " state: DEGRADED",
@@ -331,6 +332,10 @@ def test_zfs_status_parser_and_dataset_names():
     assert parsed["tank"]["topology"] == ["raidz1-0"]
     assert [m["disk"] for m in parsed["tank"]["members"]] == ["wwn-aaa", "wwn-bbb"]
     assert parsed["tank"]["members"][0]["checksum"] == "4"
+    assert parsed["tank"]["errors"] == "No known data errors"
+    assert parsed["tank"]["scan"]["state"] == "completed"
+    assert parsed["tank"]["scan"]["errors"] == 0
+    assert parsed["tank"]["scan"]["timezone"] == "unspecified"
     assert parsed["vault"]["members"][1]["state"] == "FAULTED"
 
 

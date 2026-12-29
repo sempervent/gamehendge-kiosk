@@ -68,11 +68,13 @@ Overlapping ZFS datasets, pool mounts and QNAP representations are not summed. R
 
 Forecasts use Prometheus range queries and a linear trend. A countdown is withheld when samples or the observation window are insufficient, or when the trend is flat, decreasing or unstable. Extrapolation is an estimate, not a guarantee.
 
+A large absolute change is not classified as flat merely because the percentage of a large volume is small. Forecasts report both the window change and the relative daily fraction. Exhaustion forecasts remain withheld unless the trend is increasing, the fit is adequate, and the observation window is long enough.
+
 QNAP vendor history may still be in 1024-byte units. Trend direction remains usable. Displayed capacity uses the normalized snapshot bytes.
 
 ## Storage, monitoring and coverage
 
-- An online pool with a stable historical checksum or CRC counter is maintenance evidence, not an active disk failure.
+- An ONLINE pool with a stable historical checksum or CRC counter is operational maintenance evidence. ONLINE is not complete health, and stable historical counters are not an active disk failure.
 - An increasing checksum counter is a separate reliability finding.
 - CRC errors are treated as transport evidence.
 - A reachable exporter with a stale collector timestamp is a monitoring finding, not a hardware failure.
