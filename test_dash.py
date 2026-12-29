@@ -342,6 +342,36 @@ def _butter_observation(**overrides):
     return payload
 
 
+def test_unsigned_live_butter_observation_is_not_trusted():
+    unsigned = _butter_observation(fixture=False)
+    loaded = ops_inventory.load_payload(unsigned)
+    assert loaded["receipts"] == []
+    assert loaded["source"] == "untrusted"
+    wrapped = ops_inventory.load_payload(
+        {
+            "schema": "butter.observation.v1",
+            "fixture": False,
+            "observations": [_butter_observation(fixture=False)],
+        }
+    )
+    assert wrapped["receipts"] == []
+    assert wrapped["source"] == "untrusted"
+    accepted = ops_inventory.load_payload(
+        {
+            "schema": "butter.observation.v1",
+            "fixture": False,
+            "collector": {
+                "authenticated": True,
+                "producer_id": "butter-preview-producer",
+                "verification_boundary": "butter-collector-outside-kiosk",
+                "preview_only": True,
+            },
+            "observations": [_butter_observation(fixture=False)],
+        }
+    )
+    assert len(accepted["receipts"]) == 1
+
+
 def test_butter_observation_adapter_accepts_verified_fixture():
     loaded = ops_inventory.load_payload(
         {"schema": "butter.observation.v1", "fixture": True, "observations": [_butter_observation()]}
@@ -397,6 +427,7 @@ def test_butter_observation_adapter_rejects_unverified_unauthorized_and_stale():
 def test_system_identity_maps_installed_capacity_and_local_hostname():
     raw = {
         "schema_name": "butter.receipt.v1",
+        "fixture": True,
         "task_id": "identity-local",
         "completed_at": "2026-12-29T00:29:17Z",
         "request": {
@@ -714,6 +745,11 @@ def test_migration_and_backup_inventory_do_not_claim_completion():
     assert all(row["destinationIndependent"] is False for row in inventory["assets"])
     assert all(row["coverage"] == "missing" for row in inventory["assets"])
     assert all(row["restoreTestKnown"] is False for row in inventory["assets"])
+    contract = inventory["statusContract"]
+    assert contract["capability"] == "backup.status"
+    assert contract["implemented"] is False
+    assert contract["execute"] is False
+    assert "restore demonstrated" in contract["requiredDistinctions"]
 
 
 def test_butter_prometheus_conflict_is_shown(monkeypatch):
@@ -786,7 +822,15 @@ def test_verified_butter_receipt_maps_and_preserves_conflict():
         },
     }
     loaded = ops_inventory.load_payload(
-        {"schema": "butter.receipt.v1", "receipts": [raw]},
+        {
+            "schema": "butter.receipt.v1",
+            "collector": {
+                "authenticated": True,
+                "producer_id": "butter-preview-producer",
+                "verification_boundary": "butter-collector-outside-kiosk",
+            },
+            "receipts": [raw],
+        },
         now=ops_inventory._unix("2026-12-28T23:41:50Z"),
     )
     assert len(loaded["receipts"]) == 1
@@ -798,18 +842,42 @@ def test_verified_butter_receipt_maps_and_preserves_conflict():
     compared = ops_inventory.compare_prometheus(loaded, {"targets": []})
     assert compared["conflicts"]
     still_current = ops_inventory.load_payload(
-        {"schema": "butter.receipt.v1", "receipts": [raw]},
+        {
+            "schema": "butter.receipt.v1",
+            "collector": {
+                "authenticated": True,
+                "producer_id": "butter-preview-producer",
+                "verification_boundary": "butter-collector-outside-kiosk",
+            },
+            "receipts": [raw],
+        },
         now=ops_inventory._unix("2026-12-28T23:50:00Z"),
     )
     assert len(still_current["receipts"]) == 1
     stale = ops_inventory.load_payload(
-        {"schema": "butter.receipt.v1", "receipts": [raw]},
+        {
+            "schema": "butter.receipt.v1",
+            "collector": {
+                "authenticated": True,
+                "producer_id": "butter-preview-producer",
+                "verification_boundary": "butter-collector-outside-kiosk",
+            },
+            "receipts": [raw],
+        },
         now=ops_inventory._unix("2026-12-29T00:15:00Z"),
     )
     assert stale["receipts"] == []
     assert stale["staleReceipts"]
     replay = ops_inventory.load_payload(
-        {"schema": "butter.receipt.v1", "receipts": [raw, raw]},
+        {
+            "schema": "butter.receipt.v1",
+            "collector": {
+                "authenticated": True,
+                "producer_id": "butter-preview-producer",
+                "verification_boundary": "butter-collector-outside-kiosk",
+            },
+            "receipts": [raw, raw],
+        },
         now=ops_inventory._unix("2026-12-28T23:41:50Z"),
     )
     assert len(replay["receipts"]) == 1

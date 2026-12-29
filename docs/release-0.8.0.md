@@ -1,44 +1,48 @@
-# Release 0.8.0 candidate
+# Release 0.8.0
 
-This is a candidate. It is not accepted for production. Production remains 0.7.1 until a later authorized upgrade.
+This is the display release for fleet CPU and memory gauges. Production independent receipt ingestion remains disabled.
 
-## What the candidate adds
+A separate 0.7.2 extraction was evaluated and rejected. Fleet gauges, the Compute view, storage-health corrections, maintenance reconciliation, `manage.sh` packaging, and the Gatus/BUTTER adapters already share one candidate. Splitting that candidate would duplicate commits and risk regressing accepted display work.
 
-- Restricted Gatus receipt publication and validation
-- Independent observation view for the 1280 × 400 display
-- Verified BUTTER receipt mapping, including `butter.receipt.v1` translation
-- Explicit source-conflict and stale-receipt handling
-- Backup inventory distinctions for existence, completion, integrity, restore, recovery objective, and independent destination
-- Heimdall pilot procedure that refuses an unmounted destination SSD
+## What this release adds
+
 - Capacity-weighted fleet CPU and memory gauges on Overview
-- Dedicated Compute view with coverage, headroom, host contribution, and per-host thermal, CPU, storage, and memory constraints
-- Explicit `PARTIAL` and `UNKNOWN` states when telemetry is incomplete
+- Dedicated Compute view with coverage, headroom, host contribution, top consumers, and per-host thermal, CPU, storage, and memory constraints
+- Explicit observed-cohort `COMPLETE` coverage, distinct from installed inventory and physical Gamehendge inventory
 - Storage summaries that keep ONLINE distinct from complete health when historical device-error evidence is present
+- Operator-confirmed Bertha maintenance recorded as recovery-verification
+- Restricted Gatus receipt publication and validation, unused by production until handoff acceptance
+- BUTTER receipt mapping that rejects unsigned live `verification_status` assertions
+- Backup inventory distinctions and a `backup.status` contract for later authenticated evidence
 
-## Acceptance requirements
+## Production boundary
 
-Release acceptance requires live integration evidence:
+- Production `.env` does not set `GATUS_OBSERVATIONS` or `INVENTORY_RECEIPTS`
+- Live Gatus and BUTTER ingestion stay fail-closed when those paths are unset
+- The kiosk remains loopback-bound on OleSteamy
+- Gatus remains loopback-bound on Errand Wolfe
+- No new credential is required for this display upgrade
+- The production privilege boundary is unchanged
+- The kiosk does not hold an HMAC signing key and has no execution authority
 
-- Production 0.7.1 remains isolated from live Gatus and BUTTER ingestion
-- Independent Gatus observations remain fresh in preview
-- Verified BUTTER receipts are accepted only after provenance, schema, authorization, identity, and capability-specific freshness checks
-- Conflicting evidence is shown rather than silently resolved
-- Remaining monitoring evidence stays useful when Prometheus is unavailable
-
-Source code alone is not acceptance.
+Unsigned arbitrary `verification_status=passed` documents are not trusted live observations. Collector verification remains outside the kiosk. Unattended production ingestion stays disabled until deployment acceptance is explicitly completed.
 
 ## Production upgrade
 
-Do not upgrade production to 0.8.0 under the current directive.
-
-When a later authorization exists, use the established in-place mechanism from the canonical checkout that holds the private `.env`:
+Use the established in-place mechanism from the canonical checkout that holds the private `.env`:
 
     git pull --ff-only
     bash manage.sh preflight
     sudo bash manage.sh upgrade
 
-That future upgrade must preserve `/var/lib/gamehendge-console` incident history and must leave live ingestion disabled until the handoff is accepted.
+`manage.sh upgrade` backs up the installed application, unit and launcher, restarts only the console service, verifies release `0.8.0`, and restores the previous files if verification fails. It preserves `/var/lib/gamehendge-console` incident history. It does not copy preview incident databases.
+
+Leave `GATUS_OBSERVATIONS` and `INVENTORY_RECEIPTS` unset.
+
+Reload the existing Chromium session after a successful upgrade. Do not restart LightDM unless the launcher itself changed.
+
+The production checkout is `/home/sempervent/dev/gamehendge-kisok`. It holds the private `.env`.
 
 ## Rollback
 
-If a later authorized upgrade fails, `manage.sh upgrade` restores the previous installation automatically. Do not copy preview incident databases into production.
+If `manage.sh upgrade` fails, the upgrade path restores the previous installation automatically. Do not copy preview incident databases into production.

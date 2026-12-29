@@ -29,6 +29,12 @@ NAS_UNSUPPORTED = (
     "QNAP/SNMP memory and CPU semantics are not mixed with Linux node-exporter "
     "definitions without separate validation."
 )
+COVERAGE_NOTE = (
+    "COMPLETE means every commissioned participating Linux node-exporter host "
+    "has fresh CPU or memory observations. It is observed-cohort coverage, not "
+    "complete physical Gamehendge inventory coverage. Offline, unmonitored, NAS, "
+    "and unenrolled hosts are not treated as zero demand."
+)
 
 
 def _num(value):
@@ -233,7 +239,20 @@ def _host_memory(stats):
     }
 
 
-def _exclusion(host, target, desired, source_down, nas_host, duplicate):
+def _target_state(target, now):
+    if not target:
+        return None
+    state = target.get("state")
+    stamp = _num(target.get("stamp"))
+    interval = _num(target.get("interval")) or 15.0
+    if state == "up" and stamp is not None and now is not None:
+        age = now - stamp
+        if not -30 <= age <= 2 * interval + 30:
+            return "stale"
+    return state
+
+
+def _exclusion(host, target, desired, source_down, nas_host, duplicate, now=None):
     if host == nas_host:
         return "unsupported-nas-metrics", NAS_UNSUPPORTED
     if duplicate:
@@ -244,7 +263,7 @@ def _exclusion(host, target, desired, source_down, nas_host, duplicate):
         return "prometheus-unavailable", "Prometheus is unavailable. Last-known values are not live demand."
     if not target:
         return "unmonitored", "No node-exporter target is configured."
-    state = target.get("state")
+    state = _target_state(target, now)
     if state == "down":
         return "offline", "Node exporter reports the host down."
     if state in ("stale", "missing", "ambiguous"):
@@ -307,7 +326,7 @@ def aggregate(snapshot, policy=None, fleet=None, inventory=None, thermal=None, n
             "intentionally-offline" if host in expected_offline else "in-service"
         )
         reason, note = _exclusion(
-            host, target, desired, source_down, nas_host, host in duplicates
+            host, target, desired, source_down, nas_host, host in duplicates, now
         )
         cpu = None if reason else _host_cpu(stats)
         memory = None if reason else _host_memory(stats)
@@ -340,12 +359,23 @@ def aggregate(snapshot, policy=None, fleet=None, inventory=None, thermal=None, n
                     "note": "Prometheus observed usable memory conflicts with BUTTER inventory.",
                 }
             )
+        stamp = None if not target else _num(target.get("stamp"))
+        age = None if stamp is None else max(0.0, now - stamp)
+        participating_host = bool(target) and host not in expected_offline and host != nas_host
         row = {
             "host": host,
             "desiredState": desired,
-            "participating": host not in expected_offline and host != nas_host,
+            "participating": participating_host,
             "monitored": bool(target),
-            "collectorState": None if not target else target.get("state"),
+            "collectorState": None if not target else _target_state(target, now),
+            "metricAgeSeconds": age,
+            "metricFreshness": (
+                "unmonitored"
+                if not target
+                else "unavailable"
+                if source_down
+                else _target_state(target, now) or "unknown"
+            ),
             "exclusionReason": reason,
             "exclusionNote": note,
             "cpu": cpu,
@@ -398,22 +428,17 @@ def aggregate(snapshot, policy=None, fleet=None, inventory=None, thermal=None, n
 
     known_cpu_values = []
     unknown_cpu_hosts = []
+    inventory_cpu_hosts = []
     for host in participating:
         inv = known_cpus.get(host)
-        observed = next((row["cpu"]["logicalCpus"] for row in cpu_eligible if row["host"] == host), None)
         if inv:
             known_cpu_values.append(inv["cpus"])
-        elif observed:
-            known_cpu_values.append(observed)
+            inventory_cpu_hosts.append(host)
         else:
             unknown_cpu_hosts.append(host)
-    known_cpu_capacity = sum(known_cpu_values) if known_cpu_values and not unknown_cpu_hosts else (
-        sum(known_cpu_values) if known_cpu_values else None
-    )
-    if unknown_cpu_hosts and not known_cpu_values:
-        known_cpu_capacity = None
+    known_cpu_capacity = sum(known_cpu_values) if known_cpu_values else None
     cpu_missing = None
-    if known_cpu_capacity is not None:
+    if known_cpu_capacity is not None and not unknown_cpu_hosts:
         cpu_missing = max(0.0, known_cpu_capacity - cpu_observed)
     cpu_state = _coverage_state(
         len(cpu_eligible),
@@ -438,21 +463,17 @@ def aggregate(snapshot, policy=None, fleet=None, inventory=None, thermal=None, n
     expected_mem_hosts = list(expected_cpu_hosts)
     known_mem_values = []
     unknown_mem_hosts = []
+    inventory_mem_hosts = []
     for host in participating:
         inv = known_memory.get(host)
-        observed = next(
-            (row["memory"]["totalBytes"] for row in mem_eligible if row["host"] == host),
-            None,
-        )
         if inv:
             known_mem_values.append(inv["bytes"])
-        elif observed:
-            known_mem_values.append(observed)
+            inventory_mem_hosts.append(host)
         else:
             unknown_mem_hosts.append(host)
     known_mem_capacity = sum(known_mem_values) if known_mem_values else None
     mem_missing = None
-    if known_mem_capacity is not None:
+    if known_mem_capacity is not None and not unknown_mem_hosts:
         mem_missing = max(0.0, known_mem_capacity - mem_total)
     mem_state = "UNKNOWN" if not mem_eligible or mem_total <= 0 else (
         "PARTIAL" if len(mem_eligible) < len(expected_mem_hosts) else "COMPLETE"
@@ -490,10 +511,23 @@ def aggregate(snapshot, policy=None, fleet=None, inventory=None, thermal=None, n
                 "exclusionReason": row.get("exclusionReason"),
                 "thermalC": row.get("thermalC"),
                 "throttleEvents1h": row.get("throttleEvents1h"),
+                "metricAgeSeconds": row.get("metricAgeSeconds"),
+                "metricFreshness": row.get("metricFreshness"),
+                "participating": row.get("participating"),
+                "monitored": row.get("monitored"),
             }
         )
 
     findings = _findings(cpu_eligible, mem_eligible, cpu_util, mem_util, thermal_hosts, cpu_iowait)
+    if unknown_cpu_hosts or unknown_mem_hosts:
+        findings.append(
+            {
+                "id": "compute.inventory.incomplete",
+                "severity": "info",
+                "title": "Installed inventory receipts do not cover the observed cohort",
+                "detail": "Observed Prometheus capacity is not installed inventory. Missing receipts are not zero demand.",
+            }
+        )
     constraints = _host_constraints(hosts, thermal_hosts, snapshot, nas_host)
     findings.extend(_constraint_findings(constraints))
     findings.sort(key=lambda row: {"warn": 0, "unknown": 1, "info": 2, "ok": 3}.get(row.get("severity"), 4))
@@ -526,6 +560,9 @@ def aggregate(snapshot, policy=None, fleet=None, inventory=None, thermal=None, n
             if unknown_cpu_hosts or not known_cpu_capacity
             else 100.0 * cpu_observed / known_cpu_capacity,
             "hostCoverage": f"{len(cpu_eligible)}/{len(expected_cpu_hosts)}",
+            "inventoryHostCoverage": f"{len(inventory_cpu_hosts)}/{len(participating)}",
+            "coverageScope": "observed-commissioned-linux-cohort",
+            "coverageNote": COVERAGE_NOTE,
         },
         "memory": {
             "state": mem_state,
@@ -544,6 +581,9 @@ def aggregate(snapshot, policy=None, fleet=None, inventory=None, thermal=None, n
             if unknown_mem_hosts or not known_mem_capacity
             else 100.0 * mem_total / known_mem_capacity,
             "hostCoverage": f"{len(mem_eligible)}/{len(expected_mem_hosts)}",
+            "inventoryHostCoverage": f"{len(inventory_mem_hosts)}/{len(participating)}",
+            "coverageScope": "observed-commissioned-linux-cohort",
+            "coverageNote": COVERAGE_NOTE,
             "swapUsedBytes": _sum_optional(row["memory"].get("swapUsedBytes") for row in mem_eligible),
             "swapTotalBytes": _sum_optional(row["memory"].get("swapTotalBytes") for row in mem_eligible),
         },
@@ -552,6 +592,48 @@ def aggregate(snapshot, policy=None, fleet=None, inventory=None, thermal=None, n
         "excluded": excluded,
         "participatingHosts": participating,
         "expectedHosts": expected_names,
+        "coverageScope": "observed-commissioned-linux-cohort",
+        "coverageNote": COVERAGE_NOTE,
+        "capacityLayers": {
+            "installedInventoryHosts": sorted(set(inventory_cpu_hosts) | set(inventory_mem_hosts)),
+            "installedInventoryLogicalCpus": known_cpu_capacity,
+            "installedInventoryBytes": known_mem_capacity,
+            "commissionedHosts": list(expected_names),
+            "monitoredLinuxHosts": [
+                host for host in expected_names if host in node_targets
+            ],
+            "observedLinuxHosts": [row["host"] for row in cpu_eligible],
+            "observedLogicalCpus": None if cpu_state == "UNKNOWN" else cpu_observed,
+            "observedUsableBytes": None if mem_state == "UNKNOWN" else mem_total,
+            "unmonitoredHosts": [
+                row["host"] for row in hosts if row.get("exclusionReason") == "unmonitored"
+            ],
+            "unsupportedHosts": [
+                row["host"] for row in hosts if row.get("exclusionReason") == "unsupported-nas-metrics"
+            ],
+            "note": (
+                "Installed, commissioned, monitored, and currently observed capacity "
+                "remain separate. Unenrolled hosts are outside this console inventory."
+            ),
+        },
+        "topConsumers": {
+            "cpu": [
+                {
+                    "host": row["host"],
+                    "busyEquivalents": row["cpu"]["busyEquivalents"],
+                    "utilizationPct": row["cpu"]["utilizationPct"],
+                }
+                for row in sorted(cpu_eligible, key=lambda item: item["cpu"]["busyEquivalents"], reverse=True)[:3]
+            ],
+            "memory": [
+                {
+                    "host": row["host"],
+                    "usedBytes": row["memory"]["usedBytes"],
+                    "utilizationPct": row["memory"]["utilizationPct"],
+                }
+                for row in sorted(mem_eligible, key=lambda item: item["memory"]["usedBytes"], reverse=True)[:3]
+            ],
+        },
         "inventoryConflicts": inventory_conflicts,
         "unsupported": [
             {"host": nas_host, "reason": "unsupported-nas-metrics", "note": NAS_UNSUPPORTED}
@@ -747,6 +829,14 @@ def _host_constraints(hosts, thermal_hosts, snapshot, nas_host):
         if cpu_util is not None and cpu_util >= 80:
             items.append({"kind": "cpu", "detail": f"{host} CPU utilization {cpu_util:.0f}%."})
         memory = row.get("memory") or {}
+        mem_util = _num(memory.get("utilizationPct"))
+        if mem_util is not None and mem_util >= 75:
+            items.append(
+                {
+                    "kind": "memory",
+                    "detail": f"{host} estimated memory occupancy {mem_util:.0f}%. Fleet RAM headroom does not clear this.",
+                }
+            )
         if (memory.get("pswpoutRate") or 0) > 1 or (memory.get("pgmajfaultRate") or 0) > 10:
             items.append({"kind": "memory", "detail": f"{host} paging activity is present."})
         swap_used = _num(memory.get("swapUsedBytes"))

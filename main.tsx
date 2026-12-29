@@ -143,7 +143,7 @@ export function Console(){
  </Panel>
  <Panel title="Coverage · thermal" open={()=>go(3)}>
   <strong>{compute?.cpu?.hostCoverage||'—'} CPU · {compute?.memory?.hostCoverage||'—'} RAM</strong>
-  <small>{compute?.cpu?.state||'UNKNOWN'} · {compute?.memory?.state||'UNKNOWN'} · {num((ops?.thermal?.hosts||[]).find(row=>row.host===roles.monitor)?.currentC??NaN,' °C',0)} · thr {num((ops?.thermal?.hosts||[]).find(row=>row.host===roles.monitor)?.throttleEvents1h??NaN,'',0)}</small>
+  <small>{compute?.cpu?.state||'UNKNOWN'} observed Linux · inventory {compute?.cpu?.inventoryHostCoverage||'0/0'} · {num((ops?.thermal?.hosts||[]).find(row=>row.host===roles.monitor)?.currentC??NaN,' °C',0)} · thr {num((ops?.thermal?.hosts||[]).find(row=>row.host===roles.monitor)?.throttleEvents1h??NaN,'',0)}</small>
  </Panel>
  {(ops?.queue||[]).length?<button className="finding" onClick={()=>openIncident(ops!.queue[0].id)}><b className={ops!.queue[0].severity==='P1'||ops!.queue[0].severity==='P2'?'bad':'warn'}>{(ops!.queueTotal??ops!.queue.length)} operational {(ops!.queueTotal??ops!.queue.length)===1?'finding':'findings'}</b><span>{ops!.queue[0].severity} · {ops!.queue[0].title}</span><span>Actions ↗</span></button>:<button className="finding" onClick={()=>go(14)}><b className={issues.length?'warn':''}>{issues.length} {issues.length===1?'finding':'findings'}</b><span>{issues.length?issues[0].join('  ·  '):'No active findings in reporting sources'}</span><span>Alerts ↗</span></button>}
  </div>

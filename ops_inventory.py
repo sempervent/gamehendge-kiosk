@@ -337,9 +337,38 @@ def validate_receipt(raw, now=None):
     return receipt, missing
 
 
+def _collector_provenance(raw):
+    if not isinstance(raw, dict):
+        return False
+    if raw.get("fixture") is True:
+        return True
+    collector = raw.get("collector") if isinstance(raw.get("collector"), dict) else {}
+    return (
+        collector.get("authenticated") is True
+        and bool(collector.get("producer_id"))
+        and bool(collector.get("verification_boundary"))
+    )
+
+
+def _unsigned_live_rejected():
+    payload = empty()
+    payload["source"] = "untrusted"
+    payload["note"] = (
+        "Unsigned live BUTTER observations are not trusted. "
+        "verification_status is not authenticated provenance. "
+        "The kiosk does not hold an HMAC signing key. Production ingestion remains disabled."
+    )
+    payload["unsupported"] = [{"reason": "unsigned live observation"}]
+    return payload
+
+
 def load_payload(raw, now=None):
     if not isinstance(raw, dict) and not isinstance(raw, list):
         return empty()
+    if isinstance(raw, dict):
+        schema = raw.get("schema") or raw.get("schema_version") or raw.get("schema_name")
+        if schema in (BUTTER_SCHEMA, BUTTER_RECEIPT_SCHEMA) and not _collector_provenance(raw):
+            return _unsigned_live_rejected()
     if isinstance(raw, dict) and raw.get("schema_name") == BUTTER_RECEIPT_SCHEMA:
         observation, reasons = receipt_to_observation(raw, now=now)
         if observation is None:

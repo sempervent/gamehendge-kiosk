@@ -120,6 +120,45 @@ def classify_home_assistant(entities, scrape_up):
     }
 
 
+STATUS_CONTRACT = {
+    "schema": "gamehendge.backup.status.contract.v1",
+    "capability": "backup.status",
+    "implemented": False,
+    "execute": False,
+    "requiredDistinctions": [
+        "backup exists",
+        "backup completed successfully",
+        "backup integrity verified",
+        "restore demonstrated",
+        "recovery objective known",
+        "backup destination independent",
+    ],
+    "requiredFields": [
+        "resourceId",
+        "hostId",
+        "observedAt",
+        "capability",
+        "capabilityVersion",
+        "receiptId",
+        "verificationStatus",
+        "provenance",
+        "backupConfigured",
+        "lastAttemptAt",
+        "lastSuccessAt",
+        "lastIntegrityAt",
+        "lastRestoreTestAt",
+        "destinationIndependent",
+        "recoveryObjective",
+    ],
+    "note": (
+        "BUTTER backup.status remains a proposal. The kiosk can classify these "
+        "fields when authenticated receipts exist. Missing evidence stays "
+        "evidence-unavailable. Checksums do not prove restore. The kiosk does "
+        "not create backup jobs or execute the Heimdall migration."
+    ),
+}
+
+
 ASSETS = (
     "olesteamy-kiosk-configuration",
     "olesteamy-production-console-state",
@@ -166,4 +205,5 @@ def asset_inventory():
         "covered": 0,
         "required": len(rows),
         "note": "No asset currently has demonstrated restore evidence. Collection must not execute backup jobs from the kiosk.",
+        "statusContract": STATUS_CONTRACT,
     }

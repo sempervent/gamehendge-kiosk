@@ -39,4 +39,4 @@ Overview FLEET CPU and FLEET MEMORY gauges remain capacity-weighted and coverage
 
 ## Release
 
-Do not merge or deploy 0.8.0 until release acceptance conditions are met. See [release 0.8.0 candidate](release-0.8.0.md) and [compute aggregation](compute-aggregation.md).
+The display release path is documented in [release 0.8.0](release-0.8.0.md). Production remains 0.7.1 until the operator performs the authorized upgrade. Independent production ingestion remains disabled. See [compute aggregation](compute-aggregation.md) and [CONSOLIDATIO operations](consolidatio-1228e.md).

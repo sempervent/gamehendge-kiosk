@@ -6,7 +6,9 @@ Gamehendge Overview reports capacity-weighted fleet CPU and memory. Host percent
 
 Participating Linux compute hosts are the configured `node-exporter` targets, reconciled with host roles, Prometheus observations, and verified BUTTER inventory receipts. Tela remains a NAS appliance. QNAP/SNMP CPU and memory semantics are unsupported for these gauges. Forbin is a storage role without a Linux exporter in the current target inventory. Hailo and other accelerators are separate capability categories.
 
-The console does not create a competing authoritative inventory.
+Errand Wolfe, Wilson, and Reba are outside the current console target inventory. They are not enrolled by this aggregation.
+
+The console does not create a competing authoritative inventory. Observed Prometheus CPU and memory counts are not installed inventory.
 
 ## CPU definition
 
@@ -43,7 +45,16 @@ Installed inventory memory, observed usable memory, estimated used memory, estim
 
 ## Coverage
 
-Each gauge reports calculation time, 2-minute window, source, eligible/expected hosts, observed capacity, known inventory capacity where available, missing capacity, exclusions, and `COMPLETE` / `PARTIAL` / `UNKNOWN`.
+`COMPLETE` means every commissioned participating Linux `node-exporter` host has fresh observations. That is complete observed-cohort coverage. It is not complete physical Gamehendge inventory coverage.
+
+The console keeps these capacity layers separate:
+
+- Installed capacity from authenticated inventory receipts
+- Commissioned console hosts
+- Monitored Linux exporters
+- Currently observed eligible capacity
+
+Each gauge reports calculation time, 2-minute window, source, eligible/expected hosts, observed capacity, known inventory capacity where receipts exist, missing capacity, exclusions, and `COMPLETE` / `PARTIAL` / `UNKNOWN`.
 
 Partial coverage is labeled `PARTIAL`. Displayed percentages use reduced precision when coverage is incomplete.
 

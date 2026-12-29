@@ -132,9 +132,9 @@ Thermal findings include optional package throttle duration and window percentag
 
 Dashboard timestamps use America/New_York. Clock offset, timezone inventory and Prometheus outages are evaluated without treating missing measurements as recovery. Private policy is loaded through systemd credentials. See [operations](operations.md).
 
-## Release 0.8.0 candidate
+## Release 0.8.0
 
-Independent Gatus receipts, verified BUTTER observations, source-conflict intelligence, and capacity-weighted fleet CPU and memory gauges are prepared on the integration branch. Production remains 0.7.1. See [release 0.8.0 candidate](release-0.8.0.md), [compute aggregation](compute-aggregation.md), and [SUMMA operations](summa-1228.md).
+Fleet CPU and memory gauges, the Compute view, and observed-cohort coverage are prepared as the display release. Production independent receipt ingestion remains disabled. Production remains 0.7.1 until the operator performs the authorized upgrade. See [release 0.8.0](release-0.8.0.md), [compute aggregation](compute-aggregation.md), and [SUMMA operations](summa-1228.md).
 
 ## Release 0.7.1
 

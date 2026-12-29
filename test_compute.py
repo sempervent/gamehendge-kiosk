@@ -140,6 +140,19 @@ def test_07_stale_host_observations():
     assert math.isclose(result["cpu"]["utilizationPct"], 10.0)
     assert result["cpu"]["state"] == "PARTIAL"
     assert any(row["reason"] == "stale" for row in result["excluded"])
+    aged = _snap({"fresh": _cpu_host(4, 10), "aged": _cpu_host(4, 90)})
+    for target in aged["targets"]:
+        if target["host"] == "aged":
+            target["stamp"] = 1
+            target["interval"] = 15
+            target["state"] = "up"
+        else:
+            target["stamp"] = 400
+            target["interval"] = 15
+    aged_result = ops_compute.aggregate(aged, now=400)
+    assert aged_result["cpu"]["eligibleHosts"] == 1
+    assert math.isclose(aged_result["cpu"]["utilizationPct"], 10.0)
+    assert any(row["host"] == "aged" and row["reason"] == "stale" for row in aged_result["excluded"])
 
 
 def test_08_offline_host():
@@ -259,13 +272,21 @@ def test_19_partial_known_inventory_coverage():
 
 def test_20_unknown_installed_capacity():
     result = ops_compute.aggregate(_snap({"a": _cpu_host(4, 20)}), now=1)
-    assert result["cpu"]["knownInventoryLogicalCpus"] == 4
+    assert result["cpu"]["observedLogicalCpus"] == 4
+    assert result["cpu"]["knownInventoryLogicalCpus"] is None
+    assert "a" in result["cpu"]["unknownCapacityHosts"]
+    assert result["cpu"]["capacityCoveragePct"] is None
+    assert result["cpu"]["state"] == "COMPLETE"
+    assert result["cpu"]["coverageScope"] == "observed-commissioned-linux-cohort"
     empty = ops_compute.aggregate(
         {"at": 1, "roles": {"secondary": "forbin"}, "targets": [], "stats": {}, "errors": []},
         now=1,
     )
     assert empty["cpu"]["knownInventoryLogicalCpus"] is None
     assert empty["cpu"]["state"] == "UNKNOWN"
+    forbin = next(row for row in empty["hosts"] if row["host"] == "forbin")
+    assert forbin["participating"] is False
+    assert forbin["exclusionReason"] == "unmonitored"
 
 
 def test_21_invalid_memory_values():
@@ -426,6 +447,41 @@ def test_host_constraints_survive_fleet_headroom():
     assert any(item["kind"] == "storage" for item in hosts["tela"]["items"])
     assert any(row["id"] == "compute.thermal.bertha" for row in result["findings"])
     assert any(row["id"] == "compute.storage.hosts" for row in result["findings"])
+
+
+def test_observed_capacity_is_not_installed_inventory():
+    data = _snap(
+        {
+            "olesteamy": {**_cpu_host(4, 10), "memTotal": 16 * GIB, "memAvailable": 12 * GIB},
+            "bertha": {**_cpu_host(4, 20), "memTotal": 32 * GIB, "memAvailable": 24 * GIB},
+        },
+        extra_targets=[{"host": "tela", "job": "qnap", "state": "up", "interval": 120, "stamp": 1}],
+        roles={"nas": "tela", "secondary": "forbin", "monitor": "bertha"},
+    )
+    inventory = {
+        "receipts": [
+            {
+                "resourceId": "host:olesteamy",
+                "cpuCount": 4,
+                "memTotalBytes": 16 * GIB,
+                "freshness": "current",
+            }
+        ]
+    }
+    result = ops_compute.aggregate(data, inventory=inventory, now=1)
+    assert result["cpu"]["state"] == "COMPLETE"
+    assert result["cpu"]["hostCoverage"] == "2/2"
+    assert result["cpu"]["observedLogicalCpus"] == 8
+    assert result["cpu"]["knownInventoryLogicalCpus"] == 4
+    assert "bertha" in result["cpu"]["unknownCapacityHosts"]
+    assert result["cpu"]["capacityCoveragePct"] is None
+    assert result["memory"]["knownInventoryBytes"] == 16 * GIB
+    assert result["capacityLayers"]["observedLogicalCpus"] == 8
+    assert "forbin" in result["capacityLayers"]["unmonitoredHosts"]
+    assert "tela" in result["capacityLayers"]["unsupportedHosts"]
+    assert "complete physical" in result["coverageNote"]
+    forbin = next(row for row in result["hosts"] if row["host"] == "forbin")
+    assert forbin["participating"] is False
 
 
 def test_missing_utilization_is_not_zero():
